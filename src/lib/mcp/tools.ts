@@ -7,7 +7,7 @@
 import "server-only";
 import { z } from "zod";
 import { db, J } from "../db";
-import { HttpError, loadProject } from "../session";
+import { can, HttpError, loadProject } from "../session";
 import { versionFlow } from "../workflow";
 import { loadVersion } from "../versioning";
 import { audit } from "../audit";
@@ -16,9 +16,11 @@ import { createCommit } from "../commits";
 import { startVersion } from "../versions";
 import { addComment, setCommentStatus } from "../comment-actions";
 import { projectScope } from "../access";
-import { loadElement, visibleWhere, assertMember, writableLibrary } from "../library/access";
+import type { Prisma } from "@prisma/client";
+import { accessFor, loadElement, publicMeta, visibleWhere, assertMember, writableLibrary } from "../library/access";
+import { updateElement } from "../library/update";
 import { aiSymbolToDef, type AiSymbol } from "../library/ai-symbol";
-import { createElementRecord, addRevision } from "../library/store";
+import { createElementRecord } from "../library/store";
 import { newUuid, normCategory, guessPrefix } from "../library/elmt-tools";
 import { elementSvg } from "../library/preview";
 import { serializeElmt } from "@/core/qet/elmt";
@@ -34,6 +36,7 @@ import { DRAWING_TOOLS } from "./tools-drawing";
 import { SHEET_TOOLS } from "./tools-sheets";
 import { PROJECT_TOOLS } from "./tools-project";
 import { WORKFLOW_TOOLS } from "./tools-workflow";
+import { LIBRARY_TOOLS } from "./tools-library";
 
 export type { Env, Tool, ToolResult };
 export { ToolError };
@@ -263,33 +266,56 @@ const CORE_TOOLS: Tool[] = [
   tool({
     name: "search_library",
     title: "Search the component library",
-    description: "Symbols in the organization and personal library (relays, breakers, terminals, PLC cards …) with their id for place_component.",
+    description: "Symbols and blocks in the organization and personal library (relays, breakers, terminals, PLC cards …) with their id for place_component / place_block and their status. scope: pending = components awaiting approval (what a library approver reviews; your own requests otherwise), mine = what you created, shared = shared with you, org = the organization's, deprecated. Without a query: everything in that scope. Details, picture and checks of one: get_library_component.",
     access: "read",
     area: "Library & blocks",
     annotations: { readOnlyHint: true },
-    input: z.object({ query: z.string().describe("e.g. contactor, terminal, 24V supply, emergency stop, M12 connector"), kind: z.enum(["symbol", "block", "all"]).optional().describe("symbol (default): single components for place_component; block: reusable circuits for place_block"), limit: z.number().int().min(1).max(50).optional() }),
-    run: async ({ query, kind, limit }, { ctx }) => {
+    input: z.object({
+      query: z.string().optional().describe("e.g. contactor, terminal, 24V supply, emergency stop, M12 connector, a part number"),
+      kind: z.enum(["symbol", "block", "all"]).optional().describe("symbol (default): single components for place_component; block: reusable circuits for place_block. With scope: pending the default is all"),
+      scope: z.enum(["all", "mine", "shared", "org", "pending", "deprecated"]).optional(),
+      category: z.string().max(200).optional().describe("Only this library folder (and below)"),
+      limit: z.number().int().min(1).max(100).optional(),
+    }),
+    run: async ({ query, kind, scope, category, limit }, { ctx }) => {
       assertMember(ctx);
-      const terms = query.trim().split(/\s+/).filter(Boolean).slice(0, 6);
-      const kinds = kind === "block" ? ["BLOCK"] : kind === "all" ? ["ELEMENT", "BLOCK"] : ["ELEMENT"];
+      const terms = (query ?? "").trim().split(/\s+/).filter(Boolean).slice(0, 6);
+      const kinds = kind === "block" ? ["BLOCK"] : kind === "all" || (!kind && scope === "pending") ? ["ELEMENT", "BLOCK"] : ["ELEMENT"];
+      const and: Prisma.LibraryElementWhereInput[] = [visibleWhere(ctx, { includeDeprecated: scope === "deprecated" }), { kind: { in: kinds } }];
+      if (scope === "mine") and.push({ ownerId: ctx.user.id });
+      else if (scope === "shared") and.push({ visibility: "SHARED", shares: { some: { userId: ctx.user.id } }, NOT: { ownerId: ctx.user.id } });
+      else if (scope === "org") and.push({ visibility: "ORG" });
+      else if (scope === "pending") and.push({ status: "PENDING_APPROVAL" });
+      else if (scope === "deprecated") and.push({ status: "DEPRECATED" });
+      if (category?.trim()) {
+        const c = normCategory(category);
+        and.push({ OR: [{ category: c }, { category: { startsWith: c + "/" } }, { category: { contains: category.trim() } }] });
+      }
+      for (const t of terms) and.push({ OR: [{ name: { contains: t } }, { tags: { contains: t } }, { category: { contains: t } }, { description: { contains: t } }, { prefix: { contains: t } }, { meta: { contains: t } }] });
       const rows = await db.libraryElement.findMany({
-        where: { AND: [visibleWhere(ctx), { kind: { in: kinds } }, ...terms.map((t) => ({ OR: [{ name: { contains: t } }, { tags: { contains: t } }, { category: { contains: t } }, { description: { contains: t } }, { prefix: { contains: t } }] }))] },
-        take: limit ?? 20,
-        orderBy: [{ status: "asc" }, { name: "asc" }],
-        select: { id: true, name: true, kind: true, category: true, prefix: true, status: true, revision: true, content: true },
+        where: { AND: and },
+        take: limit ?? (terms.length ? 20 : 50),
+        orderBy: scope === "pending" ? [{ updatedAt: "asc" }] : [{ status: "asc" }, { name: "asc" }],
+        include: { library: true, shares: { select: { userId: true, canEdit: true } } },
       });
-      if (!rows.length) return `Nothing in the library for "${query}"`;
+      const what = scope === "pending" ? "awaiting approval" : scope && scope !== "all" ? `in "${scope}"` : "in the library";
+      if (!rows.length) return terms.length ? `Nothing ${what} for "${query}"` : `Nothing ${what}`;
+      const owners = new Map((await db.user.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.ownerId))] } }, select: { id: true, name: true } })).map((u) => [u.id, u.name]));
       return [
-        "library_id | kind | name | category | prefix | status | rev | pins (symbols) / contents (blocks)",
+        ...(scope === "pending" ? [`${rows.length} awaiting approval (oldest first)${can(ctx, "library.approve") ? " — review each with get_library_component, decide with library_workflow" : " — your requests; a library approver decides"}`] : []),
+        "library_id | kind | name | category | prefix | status | rev | visibility | owner | pins (symbols) / contents (blocks)",
         ...rows.map((r) => {
+          // people without full access see the approved revision while a newer one awaits approval
+          const acc = accessFor(ctx, r);
+          const pinnedRev = acc.viewerRevision !== r.revision;
           let pins = "";
           try {
             if (r.kind === "BLOCK") {
               const b = JSON.parse(r.content) as { elements?: unknown[]; wires?: unknown[]; ports?: { name: string }[] };
               pins = `${b.elements?.length ?? 0} components, ${b.wires?.length ?? 0} wires${b.ports?.length ? `, ports ${b.ports.map((x) => x.name).join(",")}` : ""}`;
-            } else pins = parseElmt(r.content, { id: r.id }).pins.map((p) => p.number || p.name).filter(Boolean).join(",");
+            } else if (!pinnedRev) pins = parseElmt(r.content, { id: r.id }).pins.map((p) => p.number || p.name).filter(Boolean).join(",");
           } catch {}
-          return `${r.id} | ${r.kind === "BLOCK" ? "block" : "symbol"} | ${r.name} | ${r.category || "-"} | ${r.prefix || "-"} | ${r.status.toLowerCase()} | ${r.revision} | ${pins || "-"}`;
+          return `${r.id} | ${r.kind === "BLOCK" ? "block" : "symbol"} | ${r.name} | ${r.category || "-"} | ${r.prefix || "-"} | ${(pinnedRev ? "APPROVED" : r.status).toLowerCase().replace(/_/g, " ")} | ${acc.viewerRevision} | ${r.visibility === "ORG" ? "organization" : r.visibility.toLowerCase()} | ${owners.get(r.ownerId) ?? "-"} | ${pins || "-"}`;
         }),
       ].join("\n");
     },
@@ -298,7 +324,7 @@ const CORE_TOOLS: Tool[] = [
   tool({
     name: "create_component",
     title: "Create a new component symbol",
-    description: `Draw a new component symbol (e.g. a relay with its pins, a sensor, a PLC card, a connector) and save it to your personal component library, then place it with place_component library_id=… . Returns a picture of the symbol to check; set save=false to preview first, or revise=<library_id> to change one you created.
+    description: `Draw a new component symbol (e.g. a relay with its pins, a sensor, a PLC card, a connector) and save it to your personal component library, then place it with place_component library_id=… . Returns a picture of the symbol to check; set save=false to preview first, or revise=<library_id> to redraw one you may edit (a component the organization uses gets a new revision that follows the approval workflow).
 Drawing rules (IEC 60617 style, like Volt's library): x to the right, y DOWN; the grid is 10; draw around (0, 0). Every pin sits exactly on a multiple of 10 (5 only if unavoidable) at the OUTER end of a straight 10-long lead line you also draw; direction = the side the wire leaves (n up, s down, e right, w left). Vertical symbols (contacts, coils, fuses, lamps, motors) have pins at the top (n) and bottom (s) on x = 0, typically 20–40 tall. Boxes with many pins: pins on the left (w) and right (e), one per 10 units. Shapes: line (2 points), polyline/polygon (2+ points), rect/ellipse/arc (x, y = top-left of the bounding box, w, h), circle (x, y, w = diameter), arc (start_deg, sweep_deg; 0 = 3 o'clock, counter-clockwise), text (x, y = baseline start, size 6–9, fixed markings only such as M, 3~, +, −). Never draw the reference (K1 …) — Volt adds it. filled only for small solid marks; dashed for mechanical links.`,
     access: "edit",
     area: "Library & blocks",
@@ -331,7 +357,7 @@ Drawing rules (IEC 60617 style, like Volt's library): x to the right, y DOWN; th
       manufacturer: z.string().max(200).optional(),
       part_number: z.string().max(200).optional(),
       save: z.boolean().optional().describe("false = only return the picture (default true)"),
-      revise: z.string().optional().describe("library_id of a component you created: save this drawing as its next revision"),
+      revise: z.string().optional().describe("library_id of a component you may edit: save this drawing as its next revision"),
     }),
     run: async (x, env) => {
       assertMember(env.ctx);
@@ -358,13 +384,25 @@ Drawing rules (IEC 60617 style, like Volt's library): x to the right, y DOWN; th
       if (x.part_number) meta.partNumber = x.part_number;
       const category = normCategory(sym.category);
       let id: string, revision: number;
+      let status = "DRAFT";
       if (x.revise) {
         const acc = await loadElement(env.ctx, x.revise).catch(() => null);
-        if (!acc || acc.el.ownerId !== env.ctx.user.id || !acc.canEdit) throw new ToolError("You can revise only components you created (others: change them in Library)");
-        if (acc.el.visibility === "ORG" || acc.el.kind !== "ELEMENT") throw new ToolError("This component is published to the organization — change it in Library, where the approval workflow applies");
-        const upd = await addRevision(acc.el, serializeElmt({ ...def, uuid: acc.el.uuid }), env.ctx.user.id, `Changed via ${via(env)}`, { name: def.name, category, prefix: def.prefix || acc.el.prefix, description: sym.description, meta: JSON.stringify({ ...J.parse<Record<string, unknown>>(acc.el.meta, {}), ...meta }) });
-        ((id = upd.id), (revision = upd.revision));
-        await audit({ workspaceId: env.ctx.workspace.id, actorId: env.ctx.user.id, type: "library.update", data: { id, name: def.name, revision, via: via(env) } });
+        if (!acc) throw new ToolError(`No library component ${x.revise} — use search_library`);
+        if (acc.el.kind !== "ELEMENT") throw new ToolError("That library item is a block — change it with create_block / manage_block");
+        if (!acc.canEdit) throw new ToolError(`You cannot edit "${acc.el.name}" — only its owner, people it is shared with for editing, and administrators can. duplicate_library_component makes your own copy.`);
+        // the same path as saving in Library: a component the organization uses gets a new revision that
+        // waits for approval when the workspace requires it
+        const upd = await updateElement(env.ctx, acc, {
+          content: serializeElmt({ ...def, uuid: acc.el.uuid }),
+          name: def.name,
+          category,
+          prefix: def.prefix || acc.el.prefix,
+          description: sym.description || acc.el.description,
+          meta: { ...publicMeta(acc.el.meta), ...meta },
+          note: `Redrawn via ${via(env)}`,
+          baseRevision: acc.el.revision,
+        });
+        ((id = upd.id), (revision = upd.revision), (status = upd.status));
       } else {
         const lib = await writableLibrary(env.ctx, null);
         const uuid = newUuid();
@@ -388,7 +426,12 @@ Drawing rules (IEC 60617 style, like Volt's library): x to the right, y DOWN; th
       return {
         content: [
           picture(),
-          { type: "text", text: `${x.revise ? "Saved revision " + revision + " of" : "Created"} "${def.name}" in your personal library — library_id ${id} (private draft; publish it to the organization in Library). Pins ${pinsText}. Place it with place_component library_id=${id}.${notes}` },
+          {
+            type: "text",
+            text: x.revise
+              ? `Saved revision ${revision} of "${def.name}" — library_id ${id} (${status.toLowerCase().replace(/_/g, " ")}${status === "PENDING_APPROVAL" ? ": the organization keeps using the approved revision until an approver decides" : ""}). Pins ${pinsText}. Drawings that use it: update_from_library.${notes}`
+              : `Created "${def.name}" in your personal library — library_id ${id} (private draft; library_workflow submit publishes it to the organization). Pins ${pinsText}. Place it with place_component library_id=${id}.${notes}`,
+          },
         ],
       };
     },
@@ -721,7 +764,7 @@ Drawing rules (IEC 60617 style, like Volt's library): x to the right, y DOWN; th
   }),
 ];
 
-export const TOOLS: Tool[] = [...CORE_TOOLS, ...DRAWING_TOOLS, ...SHEET_TOOLS, ...PROJECT_TOOLS, ...WORKFLOW_TOOLS];
+export const TOOLS: Tool[] = [...CORE_TOOLS, ...DRAWING_TOOLS, ...SHEET_TOOLS, ...PROJECT_TOOLS, ...LIBRARY_TOOLS, ...WORKFLOW_TOOLS];
 export const TOOL_BY_NAME = new Map(TOOLS.map((t) => [t.name, t]));
 
 /** run a tool: permission by access level, errors the assistant can act on become tool results */

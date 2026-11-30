@@ -1,9 +1,9 @@
 import { route, body } from "@/lib/api";
 import { apiCtx, HttpError } from "@/lib/session";
 import { db, J } from "@/lib/db";
-import { audit } from "@/lib/audit";
 import { APPROVED_REV_KEY, REJECT_KEY, assertMember, loadElement, publicMeta } from "@/lib/library/access";
 import { Patch, updateElement } from "@/lib/library/update";
+import { deleteElement } from "@/lib/library/actions";
 
 export const runtime = "nodejs";
 
@@ -77,9 +77,6 @@ export const DELETE = route<{ id: string }>(async (_req, { params }) => {
   const ctx = await apiCtx();
   assertMember(ctx);
   const { id } = await params;
-  const a = await loadElement(ctx, id);
-  if (!a.canManage) throw new HttpError(403, "Only the owner or an administrator can delete this element");
-  await db.libraryElement.delete({ where: { id } });
-  await audit({ workspaceId: ctx.workspace.id, actorId: ctx.user.id, type: "library.delete", data: { id, name: a.el.name, kind: a.el.kind, revision: a.el.revision } });
+  await deleteElement(ctx, await loadElement(ctx, id));
   return { ok: true };
 });

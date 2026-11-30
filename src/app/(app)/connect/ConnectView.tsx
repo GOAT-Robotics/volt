@@ -226,7 +226,7 @@ export function ConnectView({ url, enabled, allowEdits, workspace, tokens, tools
             <Setup url={url} token="<token>" />
           </div>
         </Section>
-        <Section title="What an assistant can do" description="Everything you can do in the editor, on working versions (Draft, Changes requested) only — versions in review, approved, signed or released are never changed. Assistants submit for review or take a version back only when asked; approving, signing and releasing stay with people. Every change is shown live in open editors, can be undone, and is recorded in the audit log as made via MCP.">
+        <Section title="What an assistant can do" description="Everything you can do in the editor, on working versions (Draft, Changes requested) only — versions in review, approved, signed or released are never changed. Assistants submit for review or take a version back only when asked; approving, signing and releasing drawings stay with people. In the component library an assistant works with your role: it reviews components, changes yours, and — as a library approver, when you ask and your admin allows it — approves or sends back components awaiting approval. Every change is shown live in open editors, can be undone, and is recorded in the audit log as made via MCP.">
           <div className="grid gap-3 p-4 md:grid-cols-3">
             {groups.map((g) => (
               <div key={g.access} className="rounded-md border border-border p-3">
@@ -252,7 +252,7 @@ export function ConnectView({ url, enabled, allowEdits, workspace, tokens, tools
             ))}
           </div>
           <p className="border-t border-border px-4 py-2.5 text-2xs text-muted">
-            Ready-made prompts: <b>review_drawing</b> (an engineering review posted as comments), <b>fix_connectors</b> (mate plugs and sockets, proper connector symbols and part data) and <b>fix_naming</b> (references and wire numbers). Try: “Review DEMO-001 and comment on anything wrong”, “Mate the connectors on sheet 9 of DEMO-001” or “Add a cover sheet and a terminal diagram to DEMO-001 and export it as PDF”.
+            Ready-made prompts: <b>review_drawing</b> (an engineering review posted as comments), <b>fix_connectors</b> (mate plugs and sockets, proper connector symbols and part data), <b>fix_naming</b> (references and wire numbers) and <b>review_library</b> (components awaiting approval). Try: “Review DEMO-001 and comment on anything wrong”, “Mate the connectors on sheet 9 of DEMO-001” or “Add a cover sheet and a terminal diagram to DEMO-001 and export it as PDF”.
           </p>
         </Section>
       </div>

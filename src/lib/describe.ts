@@ -105,6 +105,20 @@ export function describeAudit(type: string, data: Record<string, unknown>): stri
     case "admin.backup":
       parts.push(data.ok ? `to ${data.key}` : `failed: ${data.error}`);
       break;
+    case "library.submit":
+    case "library.publish":
+    case "library.approve":
+    case "library.reject":
+    case "library.withdraw":
+    case "library.deprecate":
+    case "library.undeprecate":
+    case "library.share":
+    case "library.duplicate":
+    case "library.delete":
+      if (data.name) parts.push(`“${data.name}”${data.revision ? ` rev ${data.revision}` : ""}`);
+      if (data.comment) parts.push(String(data.comment).slice(0, 160));
+      if (data.via) parts.push(String(data.via).replace(/^mcp: /, "via AI assistant: "));
+      break;
     case "admin.retention":
       parts.push(`${data.autosavesDeleted ?? 0} autosaves deleted, ${data.projectsArchived ?? 0} projects archived`);
       break;

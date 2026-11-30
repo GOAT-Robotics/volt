@@ -65,9 +65,11 @@ export type WorkspaceSettings = {
   /**
    * MCP server (/api/mcp): AI assistants (Claude and other MCP clients) connect with a personal
    * access token and work as that person. enabled: tokens work at all; allowEdits: tokens may
-   * change working drafts (otherwise read, check and comment only).
+   * change working drafts (otherwise read, check and comment only). allowLibraryApproval: an edit
+   * token of a library approver may approve / reject components awaiting approval (otherwise
+   * assistants only review and report; the approver decides in Library).
    */
-  mcp: { enabled: boolean; allowEdits: boolean };
+  mcp: { enabled: boolean; allowEdits: boolean; allowLibraryApproval: boolean };
 };
 
 export const DEFAULT_SETTINGS: WorkspaceSettings = {
@@ -101,7 +103,7 @@ export const DEFAULT_SETTINGS: WorkspaceSettings = {
   access: { newMemberRole: "none", projectSharing: "admins" },
   branding: { name: "", address: "", url: "", logo: null },
   aiReview: { enabled: true, onSubmit: true, useModel: true, minLevel: "warning", instructions: "" },
-  mcp: { enabled: true, allowEdits: true },
+  mcp: { enabled: true, allowEdits: true, allowLibraryApproval: true },
 };
 
 export function parseSettings(s: string | null | undefined): WorkspaceSettings {

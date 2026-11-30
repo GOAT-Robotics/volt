@@ -377,7 +377,7 @@ export const PROJECT_TOOLS: Tool[] = [
     name: "save_symbol_to_library",
     title: "Save a symbol to the library",
     area: "Library & blocks",
-    description: "Save the symbol a component is drawn with to your personal library (private draft; publish in Library) — or, with several components, merge their symbols into one new symbol (all their pins), e.g. to turn a hand-drawn connector made of pieces into one component.",
+    description: "Save the symbol a component is drawn with to your personal library (private draft; library_workflow submit publishes it to the organization) — or, with several components, merge their symbols into one new symbol (all their pins), e.g. to turn a hand-drawn connector made of pieces into one component.",
     access: "edit",
     input: z.object({ version, components: z.array(z.string()).min(1).max(100), name: z.string().min(1).max(120).optional(), category: z.string().max(200).optional(), prefix: z.string().max(4).optional() }),
     run: async (x, env) => {

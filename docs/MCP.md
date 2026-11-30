@@ -46,27 +46,34 @@ project memberships, checked by the same code as the web app (`loadProject`, `lo
 | Comment, reply, resolve | – | ✓ (with the Comment permission) |
 | Change working drafts, undo, commit, restore, start a version | – | ✓ (with the Edit permission, if the workspace allows assistant edits) |
 | Submit for review, take back from review | – | ✓ (same rules as in the app; only when the person asks) |
-| Add to their personal library (symbols, blocks) | – | ✓ |
+| Add to their personal library (symbols, blocks); change, share, copy, delete library components they may edit | – | ✓ |
+| Library workflow: submit to the organization, withdraw; approve / send back / deprecate as a library approver | – | ✓ (the person's library role; approve / reject only if the workspace allows it) |
 | Export files | ✓ (with the Export permission) | ✓ |
 
 - Changes only ever go into **working versions** (Draft, Changes requested). Versions in review,
   approved, signed, released or imported are refused; `start_new_version` makes a new draft.
-- Assistants never approve, sign or release — there are no tools for it. Submitting for review and
-  taking a version back follow the app's rules (author / submitter / owners).
+- Assistants never approve, sign or release **drawings** — there are no tools for it. Submitting for
+  review and taking a version back follow the app's rules (author / submitter / owners).
+- The **component library** is different: `library_workflow` runs the library's own workflow as the
+  token's owner. Approving or sending back a component needs that person's *library approver* role,
+  an edit token, and Administration → **Assistants may approve library components** (on by default;
+  off = assistants review and report, the approver decides in Library). The decision is recorded in
+  the person's name, with `via: "mcp: <token name>"` in the audit log, and the author is notified
+  exactly as from the web app.
 - Every change is applied like an editor change: when someone has the version open, through the
   live collaboration room (they see it at once, attributed to "Name (via token name)"); otherwise
   saved with the same optimistic revision check as an editor save.
 - Every change is in the audit log as `mcp.edit` (tool, summary, token name); comments and commits
   carry `via: "mcp: <token name>"`.
 - Administration → General → **AI assistants (MCP)**: turn the server off (every token is refused),
-  or keep it read/check/comment only.
+  keep it read/check/comment only, or keep library approvals with people.
 - Tokens: only the SHA-256 is stored; the owner (or a workspace admin) revokes them; they expire;
   a disabled account or an external partner past their end date stops every token at once; 300
   requests per minute per token.
 
 ## Tools
 
-72 tools, grouped like the editor. Read tools carry `readOnlyHint`; everything that changes a drawing
+79 tools, grouped like the editor. Read tools carry `readOnlyHint`; everything that changes a drawing
 needs an edit token and a working version.
 
 | Area | Read | Change |
@@ -78,18 +85,39 @@ needs an edit token and a working version.
 | Terminals | `get_terminal_strips` | `edit_terminal_strip` (create, rename, order, renumber, types, levels, bridges, part numbers, spares, move between strips, delete), `place_terminals` |
 | Pages & annotations | `list_page_items` | `add_page` (drawing, cover, contents, terminal diagrams, copy), `update_page` (name, position, type, border, title block, terminal diagram, archive), `delete_page`, `set_cover_sheet`, `add_text`, `add_shape` (boxes with text — text box, rounded, ellipse, diamond, hexagon, triangle, parallelogram, cylinder, document — lines, arrows straight, bent or from one box to another, polygons, pictures), `update_item` (incl. a shape's text and its style, outline, corner radius, arrows), `delete_items`, `edit_title_block_template` |
 | Project settings | `get_settings` | `update_settings` (properties, revisions, numbering rules, wire numbering and supplies, wiring display, styles), `update_project` (name, number, description, tags) |
-| Library & blocks | `search_library` (symbols, blocks) | `create_component`, `save_symbol_to_library` (one symbol, or several merged), `update_from_library`, `place_block`, `create_block`, `manage_block` (update, detach, linked / derived) |
+| Library & blocks | `search_library` (symbols, blocks; scope: mine, shared, org, pending = awaiting approval, deprecated), `get_library_component` (picture, status, pins, checks, changes since the approved revision, revisions, where used, documents) | `create_component`, `save_symbol_to_library` (one symbol, or several merged), `update_from_library`, `place_block`, `create_block`, `manage_block` (update, detach, linked / derived), `update_library_component` (name, category, prefix, data, tags, pin numbers / names, restore a revision), `library_workflow` (submit, approve, reject, withdraw, deprecate, undeprecate — one or many), `share_library_component`, `duplicate_library_component`, `delete_library_component`, `manage_library_documents` (datasheet links) |
 | History & workflow | `list_history`, `compare_versions` (with a version, a commit `#12`, or the uncommitted changes) | `undo`, `commit_changes`, `restore_commit`, `start_new_version`, `submit_for_review`, `recall_from_review` |
 | Reports & files | `get_report` (BOM, wire list, terminal plan, cable list), `export_file` | — |
 
 `create_component` draws a new library symbol from shapes and pins (the same small drawing
 language as Library → New element → *Describe or sketch (AI)*, `src/lib/library/ai-symbol.ts`),
 returns a picture of it, and saves it to the person's personal library as a private draft
-(`save: false` = picture only; `revise: <library_id>` = next revision of a component they created and
-have not published). Publishing to the organization stays in Library, with its approval workflow.
+(`save: false` = picture only; `revise: <library_id>` = next revision of a component they may edit —
+for a component the organization uses, that revision waits for approval when the workspace requires
+it, and everyone keeps the approved one meanwhile).
+
+### Reviewing and approving library components
+
+The library tools share their code with Library in the web app (`src/lib/library/workflow.ts`,
+`actions.ts`, `update.ts`, `access.ts`), so roles, the *require approval* policy, notifications and
+the audit log behave the same.
+
+1. `search_library scope: pending` — what awaits approval (approvers see everyone's, others their own).
+2. `get_library_component` — a picture with pin numbers; status, owner, category, prefix, part data;
+   every pin; **checks** (the symbol editor's validation plus: pins off the 10-unit grid, pins closer
+   than a grid step, missing prefix / category, part number without manufacturer); for a new revision
+   of a component in use, **what changed since the approved revision** (pins added, removed, moved,
+   renumbered; drawing; data) and the project versions that use it; `compare_with` for any two revisions.
+3. `library_workflow approve` / `reject` (reason required, sent to the author) — for one or many.
+   Authors use `submit` and `withdraw`; approvers and admins `deprecate` / `undeprecate`.
+
+Small fixes during review: `update_library_component` (data, prefix, category, pin numbers) by whoever
+may edit the component. `delete_library_component` refuses a component that drawings use unless
+`even_if_used` is set.
 
 Prompts: `review_drawing` (engineering review posted as comments), `fix_connectors` (mate plugs and
-sockets, proper connector symbols and part data) and `fix_naming`.
+sockets, proper connector symbols and part data), `fix_naming` and `review_library` (components
+awaiting approval: verdict per component, then approve or send back when the person agrees).
 
 ### Straightening wires
 

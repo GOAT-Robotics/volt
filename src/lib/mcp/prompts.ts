@@ -24,6 +24,15 @@ export const PROMPTS = [
     description: "Find duplicate or missing references, gaps and unnumbered wires, and fix them in the working version.",
     arguments: [{ name: "version", description: 'Working version, e.g. "DEMO-001"', required: true }],
   },
+  {
+    name: "review_library",
+    title: "Review library components",
+    description: "Review the components awaiting approval in the library (or one component): symbol, pins, data and what changed — a finding list per component, then approve or send back when you say so.",
+    arguments: [
+      { name: "component", description: "A library component (library_id or name) — default: everything awaiting approval", required: false },
+      { name: "focus", description: "Anything to look at in particular, e.g. your symbol standard (optional)", required: false },
+    ],
+  },
 ] as const;
 
 export function promptMessages(name: string, args: Record<string, string>) {
@@ -79,6 +88,24 @@ export function promptMessages(name: string, args: Record<string, string>) {
 2. list_components and list_wires (unnumbered) to see the current state.
 3. Propose the changes first: renumber_components with dry_run (close_gaps, or by_rules if the numbering is a mess), rename_component for single fixes, number_wires with dry_run.
 4. After I agree, apply them, run check_drawing again, and commit_changes with a message describing what was renamed.`,
+          },
+        },
+      ],
+    };
+  if (name === "review_library")
+    return {
+      description: args.component ? `Review the library component ${args.component}` : "Review the library components awaiting approval",
+      messages: [
+        {
+          role: "user" as const,
+          content: {
+            type: "text" as const,
+            text: `Review ${args.component ? `the Volt library component ${args.component}` : "the Volt library components awaiting approval"} like the engineer who keeps the organization's symbol library.
+
+1. ${args.component ? `get_library_component ${args.component}` : "search_library scope: pending, then get_library_component for each one"}: look at the picture, the pins, the checks and — for a new revision of a component already in use — what changed since the approved revision and which drawings use it.
+2. Judge each one: is the symbol the IEC 60617 shape for what it claims to be; do pin numbers and names match the real part (datasheet in its documents, or the manufacturer's — say when you could not check); are all pins on the grid, unique and pointing outwards; is the reference prefix the IEC 81346 letter; are name, category, manufacturer and part number right and consistent with similar components (search_library); would a changed or removed pin break the drawings that use it?
+3. Give me a short verdict per component: approve, or send back with the exact changes needed. Do not decide yet.
+4. When I agree: library_workflow approve, or reject with the reason written for the author. Small data fixes I ask for (name, category, prefix, part data, pin numbers) you may make with update_library_component when I may edit the component.${args.focus ? `\n\nFocus especially on: ${args.focus}` : ""}`,
           },
         },
       ],

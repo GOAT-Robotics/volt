@@ -363,6 +363,9 @@ function GeneralTab({ data }: { data: AdminData }) {
         <Row label="Assistants may edit drawings" hint="Change references, component data, wires and numbering in working drafts (never submitted, approved, signed or released versions). Off: read, check and comment only.">
           <Switch checked={s.mcp.enabled && s.mcp.allowEdits} disabled={!s.mcp.enabled} onCheckedChange={(c) => up("mcp", { allowEdits: c })} aria-label="Assistants may edit drawings" />
         </Row>
+        <Row label="Assistants may approve library components" hint="With the edit token of a library approver, an assistant may approve or send back components awaiting approval — recorded in that person's name. Off: assistants review and report, the approver decides in Library. Drawings are never approved, signed or released by assistants.">
+          <Switch checked={s.mcp.enabled && s.mcp.allowEdits && s.mcp.allowLibraryApproval} disabled={!s.mcp.enabled || !s.mcp.allowEdits} onCheckedChange={(c) => up("mcp", { allowLibraryApproval: c })} aria-label="Assistants may approve library components" />
+        </Row>
       </Section>
       <Section title="Editor & compatibility">
         <Row label=".qet format version" hint="Version written into exported .qet files.">
