@@ -22,20 +22,28 @@ export function assertAdmin(ctx: Ctx) {
   if (!isAdmin(ctx)) throw new HttpError(403, "Administrator access required");
 }
 
-/** May add or remove project members (workspace setting "projectSharing"). */
-export function canShareProject(ctx: Ctx, canManage: boolean): boolean {
-  // external partners never give anyone access, whatever their role
-  if (ctx.user.external) return false;
-  return isAdmin(ctx) || (ctx.settings.access.projectSharing === "owners" && canManage);
+/** May restrict a project and change its access list ("project.share"; never external partners). */
+export function canShareProject(ctx: Ctx, _canManage?: boolean): boolean {
+  if (ctx.user.external || isGuestCtx(ctx)) return false;
+  return rolesAllow(ctx.roles, "project.share");
 }
 
-export const SHARE_DENIED = "Only a workspace admin can give people access to projects";
+export const SHARE_DENIED = "Your role does not allow changing who can see projects";
 
-/** Prisma filter: projects this user may see (workspace projects for members; only invited projects for guests). */
+/**
+ * Prisma filter: the projects this user can see.
+ *  - workspace admins: every project of the workspace
+ *  - organization members whose role opens projects: every WORKSPACE project, and RESTRICTED
+ *    projects whose access list names them
+ *  - external partners and guests: only projects whose access list names them
+ * Roles decide what they may do in a project they can see (lib/session › loadProject).
+ */
 export function projectScope(ctx: Ctx): Prisma.ProjectWhereInput {
   if (isAdmin(ctx)) return { workspaceId: ctx.workspace.id };
   if (!rolesAllow(ctx.roles, "project.view") && !rolesAllow(ctx.roles, "review.comment")) return { id: "__no_project_access__" };
-  return { workspaceId: ctx.workspace.id, members: { some: { userId: ctx.user.id } } };
+  const listed: Prisma.ProjectWhereInput = { members: { some: { userId: ctx.user.id } } };
+  if (isOutsider(ctx)) return { workspaceId: ctx.workspace.id, ...listed };
+  return { workspaceId: ctx.workspace.id, OR: [{ visibility: "WORKSPACE" }, listed] };
 }
 
 /** Workspace roles are the only permission source. Project membership only grants project scope. */
@@ -73,7 +81,27 @@ export function baseUrl(req?: Request): string {
   return "";
 }
 
-/** Project members whose workspace role permits project management — used for notifications. */
+/**
+ * Users who can see a project (for pickers and notifications): admins and its access list, plus —
+ * for WORKSPACE projects — every organization member whose role opens projects.
+ */
+export async function projectAudience(projectId: string, workspaceId: string): Promise<{ userId: string; roles: Role[] }[]> {
+  const p = await db.project.findUnique({ where: { id: projectId }, select: { visibility: true } });
+  const listed = new Set((await db.projectMember.findMany({ where: { projectId }, select: { userId: true } })).map((m) => m.userId));
+  const mems = await db.membership.findMany({ where: { workspaceId, user: { disabled: false } }, include: { user: { select: { external: true, isGuest: true } } } });
+  const out = new Map<string, Role[]>();
+  for (const m of mems) {
+    const roles = parseRoles(m.roles);
+    const outsider = m.user.external || m.user.isGuest || !roles.length || (roles.length === 1 && roles[0] === "GUEST");
+    const sees = roles.includes("ADMIN") || listed.has(m.userId) || (p?.visibility !== "RESTRICTED" && !outsider && (rolesAllow(roles, "project.view") || rolesAllow(roles, "review.comment")));
+    if (sees) out.set(m.userId, roles);
+  }
+  // invited guests without a workspace membership
+  for (const id of listed) if (!out.has(id)) out.set(id, ["GUEST"]);
+  return [...out].map(([userId, roles]) => ({ userId, roles }));
+}
+
+/** People on the project's list (its creator and anyone added) whose role permits project management — for notifications. */
 export async function projectManagers(projectId: string, workspaceId: string): Promise<string[]> {
   const pms = await db.projectMember.findMany({ where: { projectId }, select: { userId: true } });
   const mems = await db.membership.findMany({ where: { workspaceId, userId: { in: pms.map((m) => m.userId) } }, include: { user: { select: { disabled: true } } } });

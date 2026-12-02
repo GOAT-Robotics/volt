@@ -7,13 +7,23 @@ import { ProjectsView, type ProjectRow, type FolderRow } from "./ProjectsView";
 
 export const metadata: Metadata = { title: "Projects" };
 
-type SP = { folder?: string; tag?: string; state?: string; q?: string; view?: string };
+type SP = { folder?: string; tag?: string; state?: string; q?: string; view?: string; status?: string };
+
+/** a project's stage, from its latest main-line version */
+function stageOf(status: string | undefined): "draft" | "review" | "released" | "other" {
+  if (!status) return "other";
+  if (status === "DRAFT" || status === "CHANGES_REQUESTED") return "draft";
+  if (status === "IN_REVIEW" || status === "APPROVED") return "review";
+  if (status === "RELEASED" || status === "SIGNED") return "released";
+  return "other";
+}
 
 export default async function ProjectsPage({ searchParams }: { searchParams: Promise<SP> }) {
   const sp = await searchParams;
   const ctx = await requireCtx();
   const state = sp.state === "ARCHIVED" ? "ARCHIVED" : "ACTIVE";
   const view = sp.view === "favorites" || sp.view === "recent" ? sp.view : "all";
+  const stage = sp.status === "draft" || sp.status === "review" || sp.status === "released" ? sp.status : null;
   const q = (sp.q ?? "").trim();
 
   const [all, folders, favs, templates] = await Promise.all([
@@ -50,6 +60,14 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
     if (ql && !`${p.name} ${p.number ?? ""} ${p.description} ${t.join(" ")}`.toLowerCase().includes(ql)) return false;
     return true;
   });
+  // stage counts for the filter chips are over the folder / tag / search selection
+  const stageCounts = { draft: 0, review: 0, released: 0 };
+  for (const p of list) {
+    const st = stageOf(p.versions[0]?.status);
+    if (st !== "other") stageCounts[st]++;
+  }
+  if (stage) list = list.filter((p) => stageOf(p.versions[0]?.status) === stage);
+  const creators = new Map((await db.user.findMany({ where: { id: { in: [...new Set(list.map((p) => p.createdById))] } }, select: { id: true, name: true } })).map((u) => [u.id, u.name]));
   if (view === "recent") list = list.slice(0, 12);
 
   const working = (v: { status: string }) => v.status === "DRAFT" || v.status === "CHANGES_REQUESTED";
@@ -70,6 +88,8 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
       latest: latest ? { id: latest.id, label: latest.label, status: latest.status } : null,
       released: released ? { label: released.label } : null,
       openVersionId: (open ?? latest)?.id ?? null,
+      restricted: p.visibility === "RESTRICTED",
+      createdBy: creators.get(p.createdById) ?? "",
     };
   });
   const folderRows: FolderRow[] = folders.map((f) => ({ id: f.id, name: f.name, parentId: f.parentId, count: all.filter((p) => p.folderId === f.id).length }));
@@ -80,7 +100,8 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
       folders={folderRows}
       tags={tags}
       totals={{ all: all.length, favorites: all.filter((p) => favSet.has(p.id)).length }}
-      filters={{ folder: sp.folder ?? null, tag: sp.tag ?? null, state, q, view }}
+      filters={{ folder: sp.folder ?? null, tag: sp.tag ?? null, state, q, view, status: stage }}
+      stageCounts={stageCounts}
       canCreate={can(ctx, "project.create")}
       templates={templates.map((t) => {
         const c = parseTemplateContent(t.content);

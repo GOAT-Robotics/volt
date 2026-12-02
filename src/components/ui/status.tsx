@@ -19,6 +19,7 @@ const MAP: Record<string, [string, Tone]> = {
   RESOLVED: ["Resolved", "success"],
   REOPENED: ["Reopened", "warning"],
   PENDING: ["Pending", "neutral"],
+  COVERED: ["Covered", "neutral"],
   REQUESTED: ["Requested", "accent"],
   DECLINED: ["Declined", "danger"],
   EXPIRED: ["Expired", "neutral"],

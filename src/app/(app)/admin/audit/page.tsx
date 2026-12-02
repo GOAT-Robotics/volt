@@ -3,7 +3,7 @@ import Link from "next/link";
 import { Download, ChevronLeft, ChevronRight, ScrollText } from "lucide-react";
 import { requireCtx } from "@/lib/session";
 import { db, J } from "@/lib/db";
-import { isAdmin } from "@/lib/access";
+import { can } from "@/lib/session";
 import { auditWhere } from "@/lib/auditquery";
 import { AUDIT_LABELS } from "@/lib/audit";
 import { EXTRA_AUDIT_LABELS } from "@/lib/constants";
@@ -22,7 +22,7 @@ const PAGE = 50;
 
 export default async function AuditPage({ searchParams }: { searchParams: Promise<SP> }) {
   const ctx = await requireCtx();
-  if (!isAdmin(ctx)) return <Forbidden title="Administrators only">The audit log is available to workspace administrators.</Forbidden>;
+  if (!can(ctx, "audit.view")) return <Forbidden title="No access to the audit log">Your role does not include viewing the audit log.</Forbidden>;
   const sp = await searchParams;
   const params = new URLSearchParams(Object.entries(sp).filter(([k, v]) => v && k !== "page") as [string, string][]);
   const where = auditWhere(ctx.workspace.id, params);

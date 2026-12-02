@@ -7,6 +7,7 @@ import "server-only";
 import { randomBytes, createHash } from "node:crypto";
 import { db } from "../db";
 import { ctxForUser, HttpError, type Ctx } from "../session";
+import { rolesAllow } from "../roles";
 
 export const TOKEN_PREFIX = "volt_pat_";
 export type TokenScope = "READ" | "EDIT";
@@ -56,7 +57,10 @@ export async function ctxFromBearer(req: Request): Promise<{ ctx: Ctx; token: To
   const ctx = await ctxForUser(t.userId, { workspaceId: t.workspaceId, authTime: 0, strict: true });
   if (!ctx) throw new HttpError(401, "The account of this token has no access to its workspace any more");
   if (!ctx.settings.mcp.enabled) throw new HttpError(403, "The MCP server is turned off for this workspace (Administration → General)");
+  // what the token may do follows the person's role today, not when it was created
+  if (!rolesAllow(ctx.roles, "mcp.use")) throw new HttpError(403, "Your role does not include connecting AI assistants (ask a workspace admin)");
   // last use, at most once a minute
   if (!t.lastUsedAt || Date.now() - t.lastUsedAt.getTime() > 60_000) await db.apiToken.update({ where: { id: t.id }, data: { lastUsedAt: new Date() } }).catch(() => {});
-  return { ctx, token: { id: t.id, name: t.name, scope: t.scope === "READ" ? "READ" : "EDIT", userId: t.userId } };
+  const scope: TokenScope = t.scope === "EDIT" && rolesAllow(ctx.roles, "mcp.edit") ? "EDIT" : "READ";
+  return { ctx, token: { id: t.id, name: t.name, scope, userId: t.userId } };
 }

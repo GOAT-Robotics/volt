@@ -5,6 +5,7 @@
 import "server-only";
 import { db, retryOnLock } from "./db";
 import { HttpError, type Ctx } from "./session";
+import { projectAudience } from "./access";
 import { loadVersion } from "./versioning";
 import { audit } from "./audit";
 import { notify, projectLabel, rows, versionLabel, when } from "./notify";
@@ -40,8 +41,8 @@ export async function addComment(ctx: Ctx, versionId: string, b: NewComment, opt
   let mentions: string[] = [];
   if (b.mentions?.length) {
     const ids = [...new Set(b.mentions)].filter((m) => m !== ctx.user.id);
-    const ok = await db.user.findMany({ where: { id: { in: ids }, disabled: false, projectMembers: { some: { projectId: a.project.id } } }, select: { id: true } });
-    mentions = ok.map((u) => u.id);
+    const sees = new Set((await projectAudience(a.project.id, a.project.workspaceId)).map((m) => m.userId));
+    mentions = ids.filter((id) => sees.has(id));
   }
   const c = await db.comment.create({
     data: { projectId: a.project.id, versionId, pageId, anchor: anchor ? JSON.stringify(anchor) : null, parentId: b.parentId ?? null, body: b.body, mentions: JSON.stringify(mentions), authorId: ctx.user.id },

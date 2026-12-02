@@ -12,7 +12,8 @@ import { flushLive } from "../live/hooks";
 import { baselineOf, commitDoc, historyOf } from "../commits";
 import { submitForReview } from "../submit";
 import { recallVersion } from "../release";
-import { parseRoles, rolesAllow, type Role } from "../roles";
+import { rolesAllow, type Role } from "../roles";
+import { projectAudience } from "../access";
 import { diffDocs } from "@/core/diff";
 import type { Doc } from "@/core/model";
 import { reportTable, reportText, type ReportKind } from "./project";
@@ -139,20 +140,22 @@ export const WORKFLOW_TOOLS: Tool[] = [
     name: "submit_for_review",
     title: "Submit for review",
     area: "History & workflow",
-    description: "Submit a working version for review — only when the person asks for it. Uncommitted changes are committed (commit_message), the version is frozen, the reviewers (names or emails of project members who may review) are asked to review in order (sequential) or together, with instructions and a due date. Approving, signing and releasing stay with people.",
+    description: "Submit a working version for review — only when the person asks for it. Uncommitted changes are committed (commit_message), the version is frozen, the reviewers (names or emails of people who can see the project and may review; mandatory approval steps are added automatically) are asked to review in order (sequential) or together, with instructions and a due date. Approving, signing and releasing stay with people.",
     access: "edit",
-    input: z.object({ version, reviewers: z.array(z.string()).min(1).max(30), instructions: z.string().max(10_000).optional(), due_date: z.string().optional().describe("YYYY-MM-DD"), sequential: z.boolean().optional(), commit_message: z.string().max(2000).optional() }),
+    input: z.object({ version, reviewers: z.array(z.string()).max(30), instructions: z.string().max(10_000).optional(), due_date: z.string().optional().describe("YYYY-MM-DD"), sequential: z.boolean().optional(), commit_message: z.string().max(2000).optional() }),
     run: async (x, env) => {
       assertCanEdit(env, "submit versions");
       const id = await resolveVersion(env.ctx, x.version);
       const a = await loadVersion(env.ctx, id, { withDoc: false });
-      const members = await db.user.findMany({ where: { disabled: false, projectMembers: { some: { projectId: a.project.id } } }, include: { memberships: { where: { workspaceId: env.ctx.workspace.id } } } });
-      const mayReview = (u: (typeof members)[number]) => rolesAllow((u.memberships.length ? u.memberships.flatMap((m) => parseRoles(m.roles)) : u.isGuest ? ["GUEST"] : []) as Role[], "review.decide");
+      // people who can see the project (lib/access › projectAudience)
+      const audience = new Map((await projectAudience(a.project.id, a.project.workspaceId)).map((m) => [m.userId, m.roles]));
+      const members = await db.user.findMany({ where: { disabled: false, id: { in: [...audience.keys()] } } });
+      const mayReview = (u: (typeof members)[number]) => rolesAllow((audience.get(u.id) ?? []) as Role[], "review.decide");
       const picked = x.reviewers.map((r) => {
         const q = r.trim().toLowerCase();
         const hits = members.filter((u) => u.email.toLowerCase() === q || u.name.toLowerCase() === q);
         const like = hits.length ? hits : members.filter((u) => u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q));
-        if (like.length !== 1) throw new ToolError(like.length ? `"${r}" matches ${like.map((u) => `${u.name} <${u.email}>`).join(", ")} — give the email` : `No project member "${r}". Members who may review: ${members.filter(mayReview).map((u) => `${u.name} <${u.email}>`).join(", ") || "none"}`);
+        if (like.length !== 1) throw new ToolError(like.length ? `"${r}" matches ${like.map((u) => `${u.name} <${u.email}>`).join(", ")} — give the email` : `Nobody who can see this project matches "${r}". People who may review: ${members.filter(mayReview).map((u) => `${u.name} <${u.email}>`).join(", ") || "none"}`);
         if (!mayReview(like[0])) throw new ToolError(`${like[0].name} may not review (no review permission)`);
         return like[0];
       });

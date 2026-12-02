@@ -6,12 +6,12 @@ import { day, notify, projectLabel, rows, versionLabel, when } from "../notify";
 import { HttpError, type Ctx } from "../session";
 import { parseSettings } from "../settings";
 import { parseDoc, docHash } from "../versioning";
-import { userCan, projectManagers } from "../access";
+import { userCan, projectManagers, projectAudience } from "../access";
 import { effectivePolicy } from "../projects";
 import { versionHashes } from "./canonical";
 import { getProvider, type SignatureEvidence } from "./provider";
 import { loadKeys } from "./builtin";
-import { parseRoles } from "../roles";
+import { rolesAllow } from "../roles";
 
 export const SIGNABLE_STATUSES = ["APPROVED"];
 export const IMMUTABLE_SIGNED = ["APPROVED", "SIGNED", "RELEASED", "SUPERSEDED"];
@@ -80,16 +80,11 @@ export async function invalidateApprovals(where: { versionId: string; reviewId?:
   });
 }
 
-/** Project members eligible to sign through their workspace Approver (formerly Signatory) or Admin role. */
+/** People who can see the project and whose role lets them approve and sign. */
 export async function eligibleSignatories(workspaceId: string, projectId: string) {
-  const pms = await db.projectMember.findMany({ where: { projectId }, select: { userId: true } });
-  const mems = await db.membership.findMany({ where: { workspaceId, userId: { in: pms.map((m) => m.userId) } }, include: { user: true } });
-  const out: { id: string; name: string; email: string }[] = [];
-  for (const m of mems) {
-    if (m.user.disabled) continue;
-    const r = parseRoles(m.roles);
-    if (r.includes("APPROVER") || r.includes("ADMIN")) out.push({ id: m.user.id, name: m.user.name, email: m.user.email });
-  }
+  const aud = (await projectAudience(projectId, workspaceId)).filter((a) => rolesAllow(a.roles, "sign"));
+  const users = await db.user.findMany({ where: { id: { in: aud.map((a) => a.userId) }, disabled: false } });
+  const out: { id: string; name: string; email: string }[] = users.map((u) => ({ id: u.id, name: u.name, email: u.email }));
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 

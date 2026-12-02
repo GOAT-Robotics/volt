@@ -3,7 +3,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { ClipboardCheck, FileSignature, ShieldCheck, ShieldAlert, Activity, Users, Paperclip, Upload, Download, Trash2, UserPlus, ExternalLink, FileJson, FileArchive, Mail, Search } from "lucide-react";
+import { ClipboardCheck, FileSignature, ShieldCheck, ShieldAlert, Activity, Users, Paperclip, Upload, Download, Trash2, ExternalLink, FileJson, FileArchive } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter } from "@/components/ui/dialog";
 import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
@@ -12,7 +12,7 @@ import { StatusBadge } from "@/components/ui/status";
 import { api } from "@/lib/fetcher";
 import { cn, fmtDate, relTime } from "@/lib/utils";
 import { VERSION_SCHEMES } from "@/lib/constants";
-import { Mono, PromptDialog, Section, TagInput, UserSearch, useMutation } from "@/components/volt/common";
+import { Mono, PromptDialog, Section, TagInput, useMutation } from "@/components/volt/common";
 import { CompatReportView } from "../ImportQet";
 import { folderOptions } from "../NewProjectDialog";
 import type { ProjectData, SignatureRow } from "./ProjectView";
@@ -331,136 +331,6 @@ export function ActivityTab({ data }: { data: ProjectData }) {
 /* Members                                                              */
 /* ------------------------------------------------------------------ */
 
-export function MembersTab({ data }: { data: ProjectData }) {
-  const [run, busy] = useMutation();
-  const [adding, setAdding] = React.useState(false);
-  const [remove, setRemove] = React.useState<{ userId: string; name: string } | null>(null);
-  const pid = data.project.id;
-  return (
-    <Section
-      title="Project members"
-      description="Membership controls who belongs to this project. Permissions come only from roles assigned under Administration → Members."
-      actions={
-        data.perms.share && (
-          <Button size="xs" variant="primary" onClick={() => setAdding(true)}>
-            <UserPlus /> Add member
-          </Button>
-        )
-      }
-    >
-      {data.members.length === 0 ? (
-        <Empty icon={<Users />} title="No project members">Add workspace members who should participate in this project. Their workspace roles determine what they can do.</Empty>
-      ) : (
-        <div className="overflow-x-auto">
-          <Table>
-            <thead>
-              <tr>
-                <th>Member</th>
-                <th>Workspace roles</th>
-                <th className="w-10" />
-              </tr>
-            </thead>
-            <tbody>
-              {data.members.map((m) => (
-                <tr key={m.userId}>
-                  <td>
-                    <span className="flex items-center gap-2">
-                      <Avatar name={m.name} size={20} />
-                      <span>
-                        <span className="block text-xs font-medium">
-                          {m.name} {m.isGuest && <Badge tone="warning">Guest</Badge>} {m.disabled && <Badge tone="danger">Disabled</Badge>}
-                        </span>
-                        <span className="block text-2xs text-muted">{m.email}</span>
-                      </span>
-                    </span>
-                  </td>
-                  <td>
-                    <span className="flex flex-wrap gap-1">
-                      {m.external && <Badge tone="purple">External</Badge>} {m.roles.length ? m.roles.map((r) => <Badge key={r}>{r.charAt(0) + r.slice(1).toLowerCase()}</Badge>) : <Badge tone="warning">No workspace role</Badge>}
-                    </span>
-                  </td>
-                  <td>
-                    {data.perms.share && (
-                      <Button size="icon-sm" variant="danger-ghost" aria-label={`Remove ${m.name}`} onClick={() => setRemove({ userId: m.userId, name: m.name })}>
-                        <Trash2 />
-                      </Button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </Table>
-        </div>
-      )}
-      {adding && <AddMemberDialog projectId={pid} exclude={data.members.map((m) => m.userId)} onClose={() => setAdding(false)} />}
-      {remove && (
-        <PromptDialog
-          open
-          danger
-          onOpenChange={(o) => !o && setRemove(null)}
-          title={`Remove ${remove.name}?`}
-          description="They will no longer be a project member. Their workspace role, comments and completed decisions remain in the record."
-          confirmLabel="Remove"
-          onConfirm={async () => {
-            if (await run(() => api(`/api/projects/${pid}/members/${remove.userId}`, { method: "DELETE" }), "Member removed")) setRemove(null);
-          }}
-        />
-      )}
-    </Section>
-  );
-}
-
-function AddMemberDialog({ projectId, exclude, onClose }: { projectId: string; exclude: string[]; onClose: () => void }) {
-  const [run, busy] = useMutation();
-  const [mode, setMode] = React.useState<"search" | "email">("search");
-  const [user, setUser] = React.useState<{ id: string; name: string; email: string } | null>(null);
-  const [email, setEmail] = React.useState("");
-  const submit = async () => {
-    const json = mode === "search" ? { userId: user?.id } : { email };
-    if (await run(() => api(`/api/projects/${projectId}/members`, { method: "POST", json }), "Member added")) onClose();
-  };
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent title="Add project member" description="Pick a workspace member, or invite someone by email. Their workspace role determines what they can do in this project.">
-        <div className="space-y-3">
-          <div className="flex gap-1 rounded-md border border-border bg-panel-2 p-0.5 text-2xs" role="tablist">
-            {(["search", "email"] as const).map((m) => (
-              <button key={m} role="tab" aria-selected={mode === m} onClick={() => setMode(m)} className={cn("flex h-6 flex-1 items-center justify-center gap-1 rounded font-medium", mode === m ? "bg-panel shadow-sm" : "text-muted")}>
-                {m === "search" ? <Search className="size-3" /> : <Mail className="size-3" />} {m === "search" ? "Workspace member" : "Invite by email"}
-              </button>
-            ))}
-          </div>
-          {mode === "search" ? (
-            user ? (
-              <div className="flex items-center gap-2 rounded-md border border-border px-2 py-1.5 text-xs">
-                <Avatar name={user.name} size={20} /> <span className="font-medium">{user.name}</span> <span className="text-muted">{user.email}</span>
-                <Button size="xs" variant="ghost" className="ml-auto" onClick={() => setUser(null)}>
-                  Change
-                </Button>
-              </div>
-            ) : (
-              <UserSearch autoFocus onPick={setUser} exclude={exclude} />
-            )
-          ) : (
-            <Field label="Email address">
-              <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@company.com" autoFocus />
-            </Field>
-          )}
-          <p className="rounded-md border border-border bg-panel-2 px-3 py-2 text-2xs text-muted">To change this person’s permissions, update their role under Administration → Members.</p>
-        </div>
-        <DialogFooter>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant="primary" onClick={submit} disabled={busy || (mode === "search" ? !user : !/^\S+@\S+\.\S+$/.test(email))}>
-            {busy && <Spinner />} Add member
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 /* ------------------------------------------------------------------ */
 /* Attachments                                                          */
 /* ------------------------------------------------------------------ */
@@ -647,8 +517,13 @@ export function SettingsTab({ data }: { data: ProjectData }) {
       "Project settings saved",
     );
   };
+  // released / signed versions are records (deleting them needs the workspace policy)
+  const records = data.versions.filter((v) => v.releasedAt || v.signedAt || ["RELEASED", "SIGNED", "APPROVED"].includes(v.status)).length;
+  const openReview = data.reviews.some((r) => r.status === "OPEN");
+  const deleteBlocked = openReview ? "A review is open — recall the version first." : records && !data.access.deleteReleased ? `This project has ${records} released or signed version${records === 1 ? "" : "s"}. They are records: archive the project instead (an admin can allow deleting released projects under Administration → General).` : null;
   return (
     <div className="max-w-2xl space-y-4">
+      {data.perms.manage && (
       <Section title="General">
         <form onSubmit={save} className="grid grid-cols-2 gap-3 p-4">
           <Field label="Name" className="col-span-2 sm:col-span-1">
@@ -696,16 +571,20 @@ export function SettingsTab({ data }: { data: ProjectData }) {
           </div>
         </form>
       </Section>
+      )}
+      {data.perms.archive && (
       <Section title="Archive" description={p.state === "ARCHIVED" ? "Archived projects are read-only and hidden from the default project list." : "Archiving makes the project read-only and hides it from the default list. You can restore it at any time."}>
         <div className="flex items-center justify-between p-4">
           <p className="text-xs text-muted">Status: {p.state === "ARCHIVED" ? "Archived" : "Active"}</p>
           <Button onClick={() => setConfirm("archive")}>{p.state === "ARCHIVED" ? "Restore project" : "Archive project"}</Button>
         </div>
       </Section>
-      {data.me.isAdmin && (
+      )}
+      {data.perms.delete && (
         <Section title={<span className="text-danger">Danger zone</span>} description="Permanently deletes the project, all versions, reviews, signatures and files. Workspace audit entries are kept.">
-          <div className="flex justify-end p-4">
-            <Button variant="danger" onClick={() => setConfirm("delete")}>
+          <div className="flex items-center justify-between gap-4 p-4">
+            <p className="text-2xs text-muted">{deleteBlocked ?? "Type the project name to confirm. This cannot be undone."}</p>
+            <Button variant="danger" disabled={!!deleteBlocked} onClick={() => setConfirm("delete")}>
               <Trash2 /> Delete project
             </Button>
           </div>

@@ -72,13 +72,15 @@ model LoginToken {
   @@index([userId])
 }
 
-/// admin-defined role: a named set of actions, assigned to external users (Membership.roles "custom:<id>")
+/// admin-defined role: a named set of actions (Membership.roles "custom:<id>"). audience INTERNAL: for
+/// organization members (any action but workspace.admin); EXTERNAL: for external partners (limited set)
 model CustomRole {
   id          String    @id @default(cuid())
   workspaceId String
   name        String
   description String    @default("")
   actions     String    @default("") // comma separated Action ids
+  audience    String    @default("EXTERNAL")
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
@@ -153,6 +155,11 @@ model Project {
   versionScheme String    @default("INTEGER") // INTEGER | DECIMAL | LETTER | CUSTOM
   customScheme  String?
   state         String    @default("ACTIVE") // ACTIVE | ARCHIVED
+  /// WORKSPACE: everyone whose role allows opening projects sees it; RESTRICTED: only the people on its
+  /// access list (ProjectMember) and workspace admins. Roles decide what anyone may do either way.
+  visibility    String    @default("WORKSPACE")
+  /// required approval steps added to every review of this project on top of the workspace's (JSON ApprovalStep[])
+  approvalSteps String    @default("[]")
   templateId    String?
   createdById   String
   createdAt     DateTime  @default(now())
@@ -173,7 +180,8 @@ model Project {
   @@index([workspaceId, state, updatedAt])
 }
 
-/// Project membership scopes access. `roles` is retained for legacy data but permissions come from Membership.roles.
+/// Access list of a project: who may see a RESTRICTED project, and the only projects external partners
+/// and guests see. Grants no permissions — those come from Membership.roles. `roles` is legacy.
 model ProjectMember {
   id        String  @id @default(cuid())
   projectId String
@@ -466,11 +474,15 @@ model Review {
   @@index([submittedById, createdAt])
 }
 
-/// decision: PENDING | APPROVED | REJECTED | CHANGES_REQUESTED
+/// decision: PENDING | APPROVED | REJECTED | CHANGES_REQUESTED | COVERED (another person of the same
+/// required step approved). stepId: a mandatory approval step (settings / project approvalSteps) — added
+/// by the server on submit, cannot be removed by the submitter; one approval per step is required.
 model ReviewAssignment {
   id          String    @id @default(cuid())
   reviewId    String
   order       Int       @default(0)
+  stepId      String?
+  stepName    String?
   userId      String?
   groupId     String? // Entra group object id
   groupName   String?

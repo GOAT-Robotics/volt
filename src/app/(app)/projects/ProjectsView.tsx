@@ -2,7 +2,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
-import { Star, Plus, Upload, Folder, FolderOpen, FolderPlus, MoreHorizontal, Clock, Layers, Archive, Search, Pencil, Trash2, Info, Tag, X, FolderKanban } from "lucide-react";
+import { Star, Plus, Folder, FolderOpen, FolderPlus, MoreHorizontal, Clock, Layers, Archive, Search, Pencil, Trash2, Tag, X, FolderKanban, Lock, PenLine, ArrowUp, ArrowDown, ChevronRight } from "lucide-react";
 import { PageHeader } from "@/components/shell/AppShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -29,10 +29,14 @@ export type ProjectRow = {
   latest: { id: string; label: string; status: string } | null;
   released: { label: string } | null;
   openVersionId: string | null;
+  /** only the people on its access list (and admins) see it */
+  restricted: boolean;
+  createdBy: string;
 };
 export type FolderRow = { id: string; name: string; parentId: string | null; count: number };
 export type TemplateOption = { id: string; name: string; description: string; isDefault: boolean; requiredFields: string[]; styleTemplateId?: string | null; titleBlockLayoutId?: string | null };
-type Filters = { folder: string | null; tag: string | null; state: "ACTIVE" | "ARCHIVED"; q: string; view: "all" | "favorites" | "recent" };
+type Stage = "draft" | "review" | "released";
+type Filters = { folder: string | null; tag: string | null; state: "ACTIVE" | "ARCHIVED"; q: string; view: "all" | "favorites" | "recent"; status: Stage | null };
 
 export function ProjectsView(p: {
   projects: ProjectRow[];
@@ -40,6 +44,7 @@ export function ProjectsView(p: {
   tags: string[];
   totals: { all: number; favorites: number };
   filters: Filters;
+  stageCounts: Record<Stage, number>;
   canCreate: boolean;
   templates: TemplateOption[];
   defaultScheme: string;
@@ -57,6 +62,7 @@ export function ProjectsView(p: {
       if (f.state !== "ACTIVE") sp.set("state", f.state);
       if (f.q) sp.set("q", f.q);
       if (f.view !== "all") sp.set("view", f.view);
+      if (f.status) sp.set("status", f.status);
       const s = sp.toString();
       return s ? `${path}?${s}` : path;
     },
@@ -70,7 +76,7 @@ export function ProjectsView(p: {
 
   const folderName = p.filters.folder ? p.folders.find((f) => f.id === p.filters.folder)?.name : null;
   const heading = p.filters.view === "favorites" ? "Favorites" : p.filters.view === "recent" ? "Recent" : folderName ?? "All projects";
-  const filtered = !!(p.filters.folder || p.filters.tag || p.filters.q || p.filters.view !== "all");
+  const filtered = !!(p.filters.folder || p.filters.tag || p.filters.q || p.filters.view !== "all" || p.filters.status);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -117,6 +123,22 @@ export function ProjectsView(p: {
         <div className="min-w-0 flex-1 overflow-y-auto">
           <div className="flex flex-wrap items-center gap-2 border-b border-border px-6 py-2.5">
             <h2 className="mr-2 text-sm font-semibold">{heading}</h2>
+            <div className="flex items-center gap-1" role="group" aria-label="Filter by stage">
+              {STAGES.map((st) => (
+                <Link
+                  key={st.id}
+                  href={href({ status: p.filters.status === st.id ? null : st.id })}
+                  aria-pressed={p.filters.status === st.id}
+                  className={cn(
+                    "inline-flex h-6 items-center gap-1.5 rounded-full border px-2.5 text-2xs font-medium",
+                    p.filters.status === st.id ? "border-accent bg-accent-soft text-accent" : "border-border text-muted hover:bg-hover hover:text-fg",
+                  )}
+                >
+                  <span className={cn("size-1.5 rounded-full", st.dot)} /> {st.label}
+                  <span className="tabular-nums text-subtle">{p.stageCounts[st.id]}</span>
+                </Link>
+              ))}
+            </div>
             {p.filters.tag && (
               <Link href={href({ tag: null })} className="inline-flex h-5 items-center gap-1 rounded-full border border-accent bg-accent-soft px-2 text-2xs text-accent" aria-label={`Remove tag filter ${p.filters.tag}`}>
                 <Tag className="size-3" /> {p.filters.tag} <X className="size-3" />
@@ -137,7 +159,7 @@ export function ProjectsView(p: {
           </div>
           {p.projects.length === 0 ? (
             filtered || p.filters.state === "ARCHIVED" ? (
-              <Empty icon={<Search />} title={p.filters.state === "ARCHIVED" && !filtered ? "No archived projects" : "No projects match"} action={filtered ? <Button asChild><Link href={href({ folder: null, tag: null, q: "", view: "all" })}>Clear filters</Link></Button> : undefined}>
+              <Empty icon={<Search />} title={p.filters.state === "ARCHIVED" && !filtered ? "No archived projects" : "No projects match"} action={filtered ? <Button asChild><Link href={href({ folder: null, tag: null, q: "", view: "all", status: null })}>Clear filters</Link></Button> : undefined}>
                 {p.filters.state === "ARCHIVED" ? "Projects you archive from their Settings tab appear here." : "Try another folder, tag or search term."}
               </Empty>
             ) : (
@@ -155,7 +177,7 @@ export function ProjectsView(p: {
                   ) : undefined
                 }
               >
-                {p.canCreate ? "Start from a blank drawing or a project template, or import a .volt or QElectroTech .qet project file." : "You can see a project once a workspace admin gives you access. Ask your Volt admin to add you."}
+                {p.canCreate ? "Start from a blank drawing or a project template, or import a .volt or QElectroTech .qet project file." : "Projects appear here once your role lets you open them. Ask your Volt admin for a role."}
               </Empty>
             )
           ) : (
@@ -260,67 +282,148 @@ function FolderTree({ folders, active, href, canEdit }: { folders: FolderRow[]; 
   );
 }
 
+const STAGES: { id: Stage; label: string; dot: string }[] = [
+  { id: "draft", label: "Draft", dot: "bg-subtle" },
+  { id: "review", label: "In review", dot: "bg-accent" },
+  { id: "released", label: "Released", dot: "bg-success" },
+];
+
+type SortKey = "name" | "updated" | "status";
+const STATUS_ORDER: Record<string, number> = { IN_REVIEW: 0, APPROVED: 1, CHANGES_REQUESTED: 2, DRAFT: 3, RELEASED: 4, SIGNED: 5 };
+
+/**
+ * The project list: one row per project, click opens the project page (versions, reviews, access);
+ * the pencil opens its working drawing directly.
+ */
 function ProjectList({ projects, folders }: { projects: ProjectRow[]; folders: FolderRow[] }) {
+  const router = useRouter();
   const [run] = useMutation();
   const live = useLivePeople(projects.map((p) => p.id));
+  const [sort, setSort] = React.useState<{ key: SortKey; dir: 1 | -1 }>({ key: "updated", dir: -1 });
   const fname = (id: string | null) => (id ? folders.find((f) => f.id === id)?.name : null);
+  const rows = React.useMemo(() => {
+    const r = [...projects];
+    const cmp: Record<SortKey, (a: ProjectRow, b: ProjectRow) => number> = {
+      name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }),
+      updated: (a, b) => a.updatedAt.localeCompare(b.updatedAt),
+      status: (a, b) => (STATUS_ORDER[a.latest?.status ?? ""] ?? 9) - (STATUS_ORDER[b.latest?.status ?? ""] ?? 9),
+    };
+    return r.sort((a, b) => cmp[sort.key](a, b) * sort.dir || a.name.localeCompare(b.name));
+  }, [projects, sort]);
+  const head = (key: SortKey, label: string, className?: string) => (
+    <th className={className} aria-sort={sort.key === key ? (sort.dir === 1 ? "ascending" : "descending") : "none"}>
+      <button className="inline-flex items-center gap-1 hover:text-fg" onClick={() => setSort((s) => ({ key, dir: s.key === key ? ((-s.dir) as 1 | -1) : key === "name" ? 1 : -1 }))}>
+        {label}
+        {sort.key === key && (sort.dir === 1 ? <ArrowUp className="size-3" /> : <ArrowDown className="size-3" />)}
+      </button>
+    </th>
+  );
   return (
-    <ul className="divide-y divide-border" aria-label="Projects">
-      {projects.map((p) => (
-        <li key={p.id} className="group relative flex items-center gap-3 px-6 py-2.5 hover:bg-panel-2">
-          {/* the whole row opens the drawing; buttons inside sit above this link */}
-          <Link href={p.openVersionId ? `/projects/${p.id}/v/${p.openVersionId}` : `/projects/${p.id}`} prefetch={false} className="absolute inset-0 z-0 rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent" aria-label={`Open ${p.name}`} />
-          <button
-            onClick={() => run(() => api(`/api/projects/${p.id}/favorite`, { method: "POST" }))}
-            aria-label={p.favorite ? `Remove ${p.name} from favorites` : `Add ${p.name} to favorites`}
-            aria-pressed={p.favorite}
-            className={cn("relative z-10 rounded p-1 hover:bg-hover", p.favorite ? "text-amber-500" : "text-subtle hover:text-fg")}
-          >
-            <Star className="size-3.5" fill={p.favorite ? "currentColor" : "none"} />
-          </button>
-          <div className="pointer-events-none min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <span className="truncate text-sm font-medium group-hover:underline">{p.name}</span>
-              {p.number && <span className="shrink-0 font-mono text-2xs text-muted">{p.number}</span>}
-              <span className="pointer-events-auto">
-                <LiveStack people={live[p.id]} size={20} />
-              </span>
-            </div>
-            <div className="mt-0.5 flex min-w-0 items-center gap-2 text-2xs text-muted">
-              {fname(p.folderId) && (
-                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
-                  <Folder className="size-3" /> {fname(p.folderId)}
-                </span>
-              )}
-              {p.description && <span className="truncate">{p.description}</span>}
-            </div>
-          </div>
-          <div className="pointer-events-none hidden max-w-56 flex-wrap justify-end gap-1 lg:flex">
-            {p.tags.slice(0, 4).map((t) => (
-              <Badge key={t}>{t}</Badge>
-            ))}
-          </div>
-          <div className="pointer-events-none w-44 shrink-0">
-            {p.latest ? (
-              <div className="flex items-center gap-1.5">
-                <span className="font-mono text-2xs font-semibold">v{p.latest.label}</span>
-                <StatusBadge status={p.latest.status} />
-              </div>
-            ) : (
-              <span className="text-2xs text-muted">No versions</span>
-            )}
-            <p className="mt-0.5 text-2xs text-muted">{p.released ? `Released v${p.released.label}` : "Not released yet"}</p>
-          </div>
-          <span className="pointer-events-none hidden w-20 shrink-0 text-right text-2xs text-muted sm:block" title={new Date(p.updatedAt).toLocaleString()}>
-            {relTime(p.updatedAt)}
-          </span>
-          <Button size="xs" variant="ghost" asChild className="relative z-10 opacity-60 group-hover:opacity-100">
-            <Link href={`/projects/${p.id}`} aria-label={`${p.name}: versions, reviews and details`}>
-              <Info /> Details
-            </Link>
-          </Button>
-        </li>
-      ))}
-    </ul>
+    <div className="px-4 py-3">
+      <div className="overflow-hidden rounded-lg border border-border bg-panel">
+        <table className="w-full border-collapse text-xs" aria-label="Projects">
+          <thead className="bg-panel-2 text-2xs font-medium text-subtle [&_th]:h-8 [&_th]:border-b [&_th]:border-border [&_th]:px-3 [&_th]:text-left [&_th]:font-medium">
+            <tr>
+              <th className="w-8 !pr-0" aria-label="Favorite" />
+              {head("name", "Project")}
+              <th className="hidden w-40 lg:table-cell">Folder</th>
+              {head("status", "Latest version", "w-44")}
+              <th className="hidden w-32 md:table-cell">Released</th>
+              <th className="hidden w-36 xl:table-cell">Created by</th>
+              {head("updated", "Updated", "w-24 text-right")}
+              <th className="w-16" aria-label="Actions" />
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((p) => {
+              const go = () => router.push(`/projects/${p.id}`);
+              return (
+                <tr
+                  key={p.id}
+                  onClick={(e) => {
+                    if ((e.target as HTMLElement).closest("a,button")) return;
+                    if (e.metaKey || e.ctrlKey) window.open(`/projects/${p.id}`, "_blank");
+                    else go();
+                  }}
+                  className="group cursor-pointer border-b border-border last:border-b-0 hover:bg-panel-2 [&_td]:px-3 [&_td]:py-2"
+                >
+                  <td className="!pr-0">
+                    <button
+                      onClick={() => run(() => api(`/api/projects/${p.id}/favorite`, { method: "POST" }))}
+                      aria-label={p.favorite ? `Remove ${p.name} from favorites` : `Add ${p.name} to favorites`}
+                      aria-pressed={p.favorite}
+                      className={cn("rounded p-1 hover:bg-hover", p.favorite ? "text-amber-500" : "text-subtle opacity-40 hover:text-fg group-hover:opacity-100")}
+                    >
+                      <Star className="size-3.5" fill={p.favorite ? "currentColor" : "none"} />
+                    </button>
+                  </td>
+                  <td className="min-w-0">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Link href={`/projects/${p.id}`} prefetch={false} className="truncate text-[13px] font-medium text-fg hover:underline focus-visible:underline">
+                        {p.name}
+                      </Link>
+                      {p.number && <span className="shrink-0 font-mono text-2xs text-muted">{p.number}</span>}
+                      {p.restricted && (
+                        <Tip content="Restricted — only people on its access list">
+                          <Lock className="size-3 shrink-0 text-warning" aria-label="Restricted" />
+                        </Tip>
+                      )}
+                      <LiveStack people={live[p.id]} size={18} />
+                      <span className="hidden min-w-0 flex-wrap gap-1 2xl:flex">
+                        {p.tags.slice(0, 3).map((t) => (
+                          <Badge key={t}>{t}</Badge>
+                        ))}
+                      </span>
+                    </div>
+                    {p.description && <p className="mt-0.5 max-w-xl truncate text-2xs text-muted">{p.description}</p>}
+                  </td>
+                  <td className="hidden text-2xs text-muted lg:table-cell">
+                    {fname(p.folderId) ? (
+                      <span className="inline-flex max-w-full items-center gap-1 truncate">
+                        <Folder className="size-3 shrink-0" /> {fname(p.folderId)}
+                      </span>
+                    ) : (
+                      <span className="text-subtle">—</span>
+                    )}
+                  </td>
+                  <td>
+                    {p.latest ? (
+                      <span className="flex items-center gap-1.5">
+                        <span className="font-mono text-2xs font-semibold">v{p.latest.label}</span>
+                        <StatusBadge status={p.latest.status} />
+                      </span>
+                    ) : (
+                      <span className="text-2xs text-muted">No versions</span>
+                    )}
+                  </td>
+                  <td className="hidden text-2xs md:table-cell">{p.released ? <span className="font-mono text-success">v{p.released.label}</span> : <span className="text-subtle">Not yet</span>}</td>
+                  <td className="hidden truncate text-2xs text-muted xl:table-cell">{p.createdBy || "—"}</td>
+                  <td className="text-right text-2xs text-muted tabular-nums" title={new Date(p.updatedAt).toLocaleString()}>
+                    {relTime(p.updatedAt)}
+                  </td>
+                  <td>
+                    <span className="flex items-center justify-end gap-0.5">
+                      {p.openVersionId && (
+                        <Tip content={p.latest ? `Open drawing v${p.latest.label}` : "Open drawing"}>
+                          <Button size="icon-sm" variant="ghost" asChild className="opacity-0 focus-visible:opacity-100 group-hover:opacity-100">
+                            <Link href={`/projects/${p.id}/v/${p.openVersionId}`} prefetch={false} aria-label={`Open the drawing of ${p.name}`}>
+                              <PenLine />
+                            </Link>
+                          </Button>
+                        </Tip>
+                      )}
+                      <ChevronRight className="size-3.5 text-subtle" aria-hidden />
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <p className="mt-2 px-1 text-2xs text-subtle">
+        {rows.length} project{rows.length === 1 ? "" : "s"} · click a project for its versions, reviews and access · <PenLine className="inline size-3" /> opens the drawing
+      </p>
+    </div>
   );
 }

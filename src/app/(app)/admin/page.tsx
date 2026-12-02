@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import { requireCtx } from "@/lib/session";
 import { db, J } from "@/lib/db";
 import { isAdmin } from "@/lib/access";
-import { parseRoles } from "@/lib/roles";
+import { customRoleToken, parseRoles } from "@/lib/roles";
+import { approversOf } from "@/lib/approvals";
 import { parseTemplateContent } from "@/lib/templates";
 import { normalizeStyles, parseHistory } from "@/lib/styletemplates";
 import { Forbidden } from "@/components/volt/common";
@@ -35,6 +36,11 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
     db.customRole.findMany({ where: { workspaceId: wsId }, orderBy: { name: "asc" } }),
     db.project.findMany({ where: { workspaceId: wsId }, select: { id: true, name: true, state: true }, orderBy: { name: "asc" } }),
   ]);
+  // approval rules: the people's names (and whether they may still approve)
+  const ruleIds = [...new Set([...ctx.settings.approvalRules.steps.flatMap((s) => s.userIds), ...ctx.settings.approvalRules.defaultReviewers])];
+  const ruleUsers = new Map((await db.user.findMany({ where: { id: { in: ruleIds } }, select: { id: true, name: true } })).map((u) => [u.id, u.name]));
+  const okApprovers = await approversOf(wsId, ruleIds);
+  const allMems = await db.membership.findMany({ where: { workspaceId: wsId }, select: { roles: true } });
   const data: AdminData = {
     meId: ctx.user.id,
     workspaceName: ctx.workspace.name,
@@ -55,7 +61,11 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
     entraEnabled: !!process.env.AUTH_MICROSOFT_ENTRA_ID_ID,
     aiModel: aiEnabled() ? aiModel() : null,
     external,
-    customRoles: customRoles.map((r) => ({ id: r.id, name: r.name, description: r.description, actions: r.actions.split(",").filter(Boolean) })),
+    customRoles: customRoles.map((r) => ({ id: r.id, name: r.name, description: r.description, audience: r.audience === "INTERNAL" ? "INTERNAL" : "EXTERNAL", actions: r.actions.split(",").filter(Boolean), users: allMems.filter((m) => parseRoles(m.roles).includes(customRoleToken(r.id))).length })),
+    approvalRules: {
+      steps: ctx.settings.approvalRules.steps.map((s) => ({ id: s.id, name: s.name, people: s.userIds.map((u) => ({ id: u, name: ruleUsers.get(u) ?? "Unknown", ok: okApprovers.has(u) })) })),
+      defaultReviewers: ctx.settings.approvalRules.defaultReviewers.map((u) => ({ id: u, name: ruleUsers.get(u) ?? "Unknown" })),
+    },
     projects: projects.map((p) => ({ id: p.id, name: p.name, archived: p.state !== "ACTIVE" })),
     mailConfigured: mailConfigured(),
   };

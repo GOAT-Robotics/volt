@@ -97,8 +97,10 @@ export function assertCan(ctx: Ctx, a: Action) {
 }
 
 /**
- * Loads a project using project membership as the scope boundary and workspace roles as the
- * permission source. Workspace admins may access every project in their workspace.
+ * Loads a project the user can see (same rule as lib/access › projectScope): admins see every
+ * project of their workspace; organization members whose role opens projects see WORKSPACE projects
+ * and the RESTRICTED ones that list them; external partners and guests only listed projects.
+ * Workspace roles are the only source of permissions.
  */
 export async function loadProject(ctx: Ctx, projectId: string) {
   const project = await db.project.findUnique({ where: { id: projectId }, include: { members: true } });
@@ -106,7 +108,10 @@ export async function loadProject(ctx: Ctx, projectId: string) {
   const pm = project.members.find((m) => m.userId === ctx.user.id);
   const inWorkspace = project.workspaceId === ctx.workspace.id;
   const admin = inWorkspace && ctx.roles.includes("ADMIN");
-  if (!inWorkspace || (!admin && !pm)) throw new HttpError(404, "Project not found");
+  const outsider = ctx.user.isGuest || ctx.user.external || ctx.roles.length === 0 || (ctx.roles.length === 1 && ctx.roles[0] === "GUEST");
+  const opens = rolesAllow(ctx.roles, "project.view") || rolesAllow(ctx.roles, "review.comment");
+  const sees = admin || !!pm || (!outsider && opens && project.visibility !== "RESTRICTED");
+  if (!inWorkspace || !sees) throw new HttpError(404, "Project not found");
   const roles: Role[] = ctx.roles;
   return { project, projectRoles: roles, inWorkspace, can: (a: Action) => rolesAllow(roles, a) };
 }

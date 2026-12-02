@@ -1,7 +1,6 @@
 import { route } from "@/lib/api";
-import { apiCtx } from "@/lib/session";
+import { apiCtx, assertCan } from "@/lib/session";
 import { db } from "@/lib/db";
-import { assertAdmin } from "@/lib/access";
 import { AUDIT_LABELS } from "@/lib/audit";
 import { EXTRA_AUDIT_LABELS } from "@/lib/constants";
 import { auditWhere } from "@/lib/auditquery";
@@ -16,7 +15,7 @@ const csv = (v: unknown) => {
 
 export const GET = route(async (req) => {
   const ctx = await apiCtx();
-  assertAdmin(ctx);
+  assertCan(ctx, "audit.view");
   const sp = new URL(req.url).searchParams;
   const where = auditWhere(ctx.workspace.id, sp);
   const labels = { ...AUDIT_LABELS, ...EXTRA_AUDIT_LABELS };

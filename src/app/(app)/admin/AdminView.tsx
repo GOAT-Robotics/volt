@@ -19,6 +19,8 @@ import { PromptDialog, Section, useMutation } from "@/components/volt/common";
 import { StyleTemplatesTab, ProjectTemplatesTab } from "./AdminTemplates";
 import { TitleBlockLayoutsTab } from "./AdminLayouts";
 import { ExternalTab } from "./AdminExternal";
+import { RolesTab, ApprovalRulesTab, CustomRolePicker } from "./AdminAccess";
+import type { EditableStep } from "@/components/volt/ApprovalSteps";
 import type { ExternalUser } from "@/lib/external";
 
 type Hist = { version: number; action: string; at: string; by: string; note?: string; name?: string };
@@ -37,12 +39,13 @@ export type AdminData = {
   entraEnabled: boolean;
   aiModel: string | null;
   external: ExternalUser[];
-  customRoles: { id: string; name: string; description: string; actions: string[] }[];
+  customRoles: { id: string; name: string; description: string; audience: "INTERNAL" | "EXTERNAL"; actions: string[]; users: number }[];
+  approvalRules: { steps: EditableStep[]; defaultReviewers: { id: string; name: string }[] };
   projects: { id: string; name: string; archived: boolean }[];
   mailConfigured: boolean;
 };
 
-const TABS = ["general", "members", "external", "groups", "styles", "layouts", "templates", "retention"];
+const TABS = ["general", "members", "roles", "approvals", "external", "groups", "styles", "layouts", "templates", "retention"];
 
 export function AdminView({ data, initialTab }: { data: AdminData; initialTab: string }) {
   const [tab, setTab] = React.useState(TABS.includes(initialTab) ? initialTab : "general");
@@ -69,6 +72,8 @@ export function AdminView({ data, initialTab }: { data: AdminData; initialTab: s
         <TabsList className="bg-panel px-6">
           <TabsTrigger value="general">General</TabsTrigger>
           <TabsTrigger value="members">Members</TabsTrigger>
+          <TabsTrigger value="roles">Roles & permissions</TabsTrigger>
+          <TabsTrigger value="approvals">Approval rules</TabsTrigger>
           <TabsTrigger value="external">External users</TabsTrigger>
           <TabsTrigger value="groups">Entra groups</TabsTrigger>
           <TabsTrigger value="styles">Style templates</TabsTrigger>
@@ -82,6 +87,12 @@ export function AdminView({ data, initialTab }: { data: AdminData; initialTab: s
           </TabsContent>
           <TabsContent value="members">
             <MembersTab data={data} />
+          </TabsContent>
+          <TabsContent value="roles">
+            <RolesTab data={data} />
+          </TabsContent>
+          <TabsContent value="approvals">
+            <ApprovalRulesTab data={data} />
           </TabsContent>
           <TabsContent value="external">
             <ExternalTab data={data} />
@@ -207,18 +218,15 @@ function GeneralTab({ data }: { data: AdminData }) {
         </Row>
       </Section>
       <Section title="Access & sessions">
-        <Row label="New people from your domain" hint="Workspace role for someone who signs in with a company account for the first time (and no Entra group mapping applies). With “No access” they can sign in but see no projects until an admin adds them to a project or gives them a role under Members.">
+        <Row label="New people from your domain" hint="Workspace role for someone who signs in with a company account for the first time (and no Entra group mapping applies). With “No access” they can sign in but see no projects until an admin gives them a role under Members.">
           <NativeSelect value={s.access.newMemberRole} onChange={(e) => up("access", { newMemberRole: e.target.value as WorkspaceSettings["access"]["newMemberRole"] })} className="w-60" aria-label="Role for new people">
             <option value="none">No access until an admin grants it</option>
             <option value="VIEWER">Viewer (sees every project)</option>
             <option value="DESIGNER">Designer (sees and edits every project)</option>
           </NativeSelect>
         </Row>
-        <Row label="Who can manage project members" hint="Add people to or remove people from a project. Roles are managed separately under Administration → Members.">
-          <NativeSelect value={s.access.projectSharing} onChange={(e) => up("access", { projectSharing: e.target.value as WorkspaceSettings["access"]["projectSharing"] })} className="w-60" aria-label="Who can share projects">
-            <option value="admins">Workspace admins only</option>
-            <option value="owners">Admins and project owners</option>
-          </NativeSelect>
+        <Row label="Deleting released projects" hint="Projects with released or signed versions are records. Off: people with “Delete projects” can only archive them. On: they can delete them permanently (the audit log keeps the deletion).">
+          <Switch checked={s.access.deleteReleased} onCheckedChange={(c) => up("access", { deleteReleased: c })} aria-label="Allow deleting released projects" />
         </Row>
         <Row label="Guest accounts" hint="External (B2B guest) users signing in with Entra ID.">
           <NativeSelect value={s.guestPolicy} onChange={(e) => up("guestPolicy", e.target.value as WorkspaceSettings["guestPolicy"])} className="w-60" aria-label="Guest policy">
@@ -531,7 +539,7 @@ function MembersTab({ data }: { data: AdminData }) {
   return (
     <Section
       title="Members"
-      description="Workspace roles apply to every project. People without a role (“No access”) can sign in but only see projects they were added to. GROUP memberships come from Entra group mappings and are recomputed at sign-in; editing roles here makes them manual."
+      description="A role applies to every project the person can see — all workspace projects, plus restricted ones that list them. People without a role can sign in but see nothing. See Roles & permissions for exactly what each role allows. Group memberships come from Entra group mappings and are recomputed at sign-in; editing roles here makes them manual."
       actions={
         <>
           <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter…" className="w-44" aria-label="Filter members" />
@@ -553,6 +561,7 @@ function MembersTab({ data }: { data: AdminData }) {
               <th>User</th>
               <th className="w-20">Source</th>
               <RoleHead />
+              {data.customRoles.some((r) => r.audience === "INTERNAL") && <th className="w-40">Custom roles</th>}
               <th className="w-24">Last sign-in</th>
               <th className="w-24" />
             </tr>
@@ -575,6 +584,11 @@ function MembersTab({ data }: { data: AdminData }) {
                   <Badge tone={m.source === "GROUP" ? "accent" : "neutral"}>{m.source === "GROUP" ? "Group" : m.source === "DOMAIN" ? "Sign-in" : "Manual"}</Badge>
                 </td>
                 <RoleChecks roles={m.roles} who={m.name} disabled={busy} onChange={(roles) => run(() => api(`/api/admin/members/${m.userId}`, { method: "PATCH", json: { roles } }), roles.length ? "Roles updated" : `${m.name} has no access now`)} />
+                {data.customRoles.some((r) => r.audience === "INTERNAL") && (
+                  <td>
+                    <CustomRolePicker roles={m.roles} options={data.customRoles.filter((r) => r.audience === "INTERNAL")} who={m.name} disabled={busy} onChange={(roles) => run(() => api(`/api/admin/members/${m.userId}`, { method: "PATCH", json: { roles } }), roles.length ? "Roles updated" : `${m.name} has no access now`)} />
+                  </td>
+                )}
                 <td className="text-2xs text-muted">{m.lastLoginAt ? relTime(m.lastLoginAt) : "Never"}</td>
                 <td className="text-right">
                   {m.userId !== data.meId && (

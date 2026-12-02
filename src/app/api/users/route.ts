@@ -1,7 +1,7 @@
 import { route } from "@/lib/api";
 import { apiCtx, loadProject } from "@/lib/session";
 import { db } from "@/lib/db";
-import { isOutsider } from "@/lib/access";
+import { isOutsider, projectAudience } from "@/lib/access";
 import { parseRoles, rolesAllow, type Action, type Role } from "@/lib/roles";
 
 export const runtime = "nodejs";
@@ -17,8 +17,9 @@ export const GET = route(async (req) => {
   const text = q ? { OR: [{ name: { contains: q } }, { email: { contains: q } }] } : {};
   let scope;
   if (projectId) {
-    await loadProject(ctx, projectId);
-    scope = { projectMembers: { some: { projectId } } };
+    const { project } = await loadProject(ctx, projectId);
+    // the people who can see the project (WORKSPACE projects: every member whose role opens projects)
+    scope = { id: { in: (await projectAudience(projectId, project.workspaceId)).map((m) => m.userId) } };
   } else if (isOutsider(ctx)) {
     const mine = await db.projectMember.findMany({ where: { userId: ctx.user.id }, select: { projectId: true } });
     scope = { projectMembers: { some: { projectId: { in: mine.map((m) => m.projectId) } } } };

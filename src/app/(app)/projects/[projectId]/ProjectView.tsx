@@ -16,7 +16,8 @@ import { cn, fmtDate, relTime } from "@/lib/utils";
 import { PromptDialog, Section, useMutation } from "@/components/volt/common";
 import type { CompatReport } from "@/core/model";
 import type { FolderRow } from "../ProjectsView";
-import { ReviewsTab, SignaturesTab, ActivityTab, MembersTab, AttachmentsTab, SettingsTab } from "./Tabs";
+import { ReviewsTab, SignaturesTab, ActivityTab, AttachmentsTab, SettingsTab } from "./Tabs";
+import { AccessTab } from "./AccessTab";
 import { LiveStack, useLivePeople } from "@/components/live/LiveNow";
 import { VoltExportDialog, VoltImportDialog } from "@/components/volt/VoltFile";
 import { statusLabel } from "@/lib/voltfile/types";
@@ -83,11 +84,24 @@ export type SignatureRow = {
   seal: string | null;
 };
 export type VariantRow = { id: string; code: string; name: string; customer: string; description: string; baseVersionId: string; baseLabel: string; state: string; createdBy: string; createdAt: string };
+export type StepRow = { id: string; name: string; people: { id: string; name: string; ok: boolean }[] };
 export type ProjectData = {
   me: { id: string; name: string; isAdmin: boolean };
-  perms: { manage: boolean; requestSignatures: boolean; share: boolean; edit: boolean; export: boolean; view: boolean; approve: boolean };
+  perms: { manage: boolean; requestSignatures: boolean; share: boolean; edit: boolean; export: boolean; view: boolean; approve: boolean; archive: boolean; delete: boolean };
+  /** who sees the project, mandatory approvals, and what the viewer's role allows */
+  access: {
+    visibility: "WORKSPACE" | "RESTRICTED";
+    /** people whose role opens projects (WORKSPACE projects are visible to all of them) */
+    workspaceAudience: number;
+    myRoles: string[];
+    myPermissions: string[];
+    workspaceSteps: StepRow[];
+    projectSteps: StepRow[];
+    /** a project with released / signed versions may be deleted (workspace policy) */
+    deleteReleased: boolean;
+  };
   variants: VariantRow[];
-  project: { id: string; name: string; number: string | null; description: string; tags: string[]; folderId: string | null; state: string; versionScheme: string; customScheme: string | null; createdAt: string; favorite: boolean; hasRelease: boolean };
+  project: { id: string; name: string; number: string | null; description: string; tags: string[]; folderId: string | null; state: string; visibility: "WORKSPACE" | "RESTRICTED"; versionScheme: string; customScheme: string | null; createdAt: string; favorite: boolean; hasRelease: boolean };
   policy: { signatureRequiredForRelease: boolean; requiredSignatories: number; minApprovals: number; requireCommentsResolved?: boolean };
   folders: FolderRow[];
   versions: VersionRow[];
@@ -111,13 +125,13 @@ export function download(url: string) {
   a.remove();
 }
 
-const TABS = ["versions", "reviews", "signatures", "activity", "members", "attachments", "settings"] as const;
+const TABS = ["versions", "reviews", "signatures", "activity", "access", "attachments", "settings"] as const;
 const WORKING = ["DRAFT", "CHANGES_REQUESTED"];
 /** a variant branches from a main-line version that is not a draft in progress or abandoned */
 const NOT_A_BASE = ["DRAFT", "CHANGES_REQUESTED", "REJECTED", "WITHDRAWN"];
 
 export function ProjectView({ data, initialTab }: { data: ProjectData; initialTab: string }) {
-  const [tab, setTab] = React.useState<string>((TABS as readonly string[]).includes(initialTab) ? initialTab : "versions");
+  const [tab, setTab] = React.useState<string>(initialTab === "members" ? "access" : (TABS as readonly string[]).includes(initialTab) ? initialTab : "versions");
   const [run] = useMutation();
   const [startFrom, setStartFrom] = React.useState<VersionRow | null>(null);
   const [variantFrom, setVariantFrom] = React.useState<VersionRow | null>(null);
@@ -167,6 +181,13 @@ export function ProjectView({ data, initialTab }: { data: ProjectData; initialTa
             {p.name}
             {p.number && <span className="font-mono text-xs font-normal text-muted">{p.number}</span>}
             {p.state === "ARCHIVED" && <Badge tone="warning">Archived</Badge>}
+            {p.visibility === "RESTRICTED" && (
+              <button onClick={() => changeTab("access")} className="inline-flex">
+                <Badge tone="warning">
+                  <Lock className="size-3" /> Restricted
+                </Badge>
+              </button>
+            )}
             {live?.length ? (
               <Link href={`/projects/${p.id}/v/${live.find((x) => x.mode === "edit")?.versionId ?? live[0].versionId}`} className="inline-flex items-center gap-1.5 rounded-full border border-success/30 bg-success-soft px-2 py-0.5 text-2xs font-medium text-success hover:underline">
                 <LiveStack people={live} versions={versionLabels} size={18} /> Live now — join
@@ -262,9 +283,11 @@ export function ProjectView({ data, initialTab }: { data: ProjectData; initialTa
           <TabsTrigger value="reviews">Reviews <Count n={openReviews} accent /></TabsTrigger>
           <TabsTrigger value="signatures">Signatures <Count n={pendingSigs} accent /></TabsTrigger>
           <TabsTrigger value="activity">Activity</TabsTrigger>
-          <TabsTrigger value="members">Members <Count n={data.members.length} /></TabsTrigger>
+          <TabsTrigger value="access">
+            {p.visibility === "RESTRICTED" && <Lock className="size-3 text-warning" />} Access & approvals
+          </TabsTrigger>
           <TabsTrigger value="attachments">Attachments <Count n={data.attachments.length + data.imports.length} /></TabsTrigger>
-          {data.perms.manage && <TabsTrigger value="settings">Settings</TabsTrigger>}
+          {(data.perms.manage || data.perms.archive || data.perms.delete) && <TabsTrigger value="settings">Settings</TabsTrigger>}
         </TabsList>
         <div className="p-6">
           <TabsContent value="versions">
@@ -279,13 +302,13 @@ export function ProjectView({ data, initialTab }: { data: ProjectData; initialTa
           <TabsContent value="activity">
             <ActivityTab data={data} />
           </TabsContent>
-          <TabsContent value="members">
-            <MembersTab data={data} />
+          <TabsContent value="access">
+            <AccessTab data={data} />
           </TabsContent>
           <TabsContent value="attachments">
             <AttachmentsTab data={data} />
           </TabsContent>
-          {data.perms.manage && (
+          {(data.perms.manage || data.perms.archive || data.perms.delete) && (
             <TabsContent value="settings">
               <SettingsTab data={data} />
             </TabsContent>
@@ -469,7 +492,7 @@ function nextStep(data: ProjectData, v: VersionRow): { hint: string | null; acti
   if (v.status === "IN_REVIEW") {
     const r = data.reviews.find((x) => x.versionId === v.id && x.status === "OPEN");
     const have = new Set(r?.assignments.filter((a) => a.canApprove && a.decision === "APPROVED").map((a) => a.decidedBy ?? a.who)).size;
-    const pending = r?.assignments.filter((a) => a.canApprove && a.decision !== "APPROVED") ?? [];
+    const pending = r?.assignments.filter((a) => a.canApprove && a.decision === "PENDING") ?? [];
     const mine = pending.some((a) => a.who === data.me.name);
     if (pending.length) return { hint: `${have} of ${need} approvals · waiting for ${pending.map((a) => (a.who === data.me.name ? "you" : a.who)).join(", ")}`, mine };
     return { hint: data.policy.requireCommentsResolved ? `${have} of ${need} approvals · waiting for open comments to be resolved` : `${have} of ${need} approvals` };

@@ -23,12 +23,12 @@ export const ROLE_LABEL: Record<BuiltinRole, string> = {
 };
 export const ROLE_DESCRIPTION: Record<BuiltinRole, string> = {
   ADMIN: "Full workspace administration, including members, settings, projects, reviews, approvals and signatures.",
-  OWNER: "Creates and manages projects they belong to, including members, versions and submission; cannot approve without the Approver role.",
-  DESIGNER: "Creates and edits projects they belong to; can submit for review, comment, export and publish library content.",
+  OWNER: "Creates and manages every project they can see: settings, versions, restricting access, archiving. Cannot approve without the Approver role.",
+  DESIGNER: "Creates and edits every project they can see; submits for review, comments, exports and publishes library parts.",
   REVIEWER: "Reviews assigned versions and approves them. An approval is the approver's electronic signature; at least two approvals release a version.",
   APPROVER: "Reviews assigned versions and approves them. An approval is the approver's electronic signature; at least two approvals release a version.",
   SIGNATORY: "Reviews assigned versions and approves them. An approval is the approver's electronic signature; at least two approvals release a version.",
-  VIEWER: "Read-only project access with export permission; cannot comment, edit, review, approve or sign.",
+  VIEWER: "Opens and exports every project they can see; cannot comment, edit, review, approve or sign.",
   GUEST: "External or limited reviewer who can comment only on specifically shared work.",
 };
 export const parseRoles = (s: string | null | undefined): Role[] =>
@@ -40,32 +40,93 @@ export const parseRoles = (s: string | null | undefined): Role[] =>
     .filter((r, i, all): r is Role => (isCustomRole(r) || (ROLES as readonly string[]).includes(r)) && all.indexOf(r) === i);
 export const joinRoles = (r: Iterable<string>) => [...new Set(r)].join(",");
 
+/**
+ * Permissions. A role is a named set of these; roles are assigned once per workspace and apply to
+ * every project the person can see (lib/access › projectScope). Nothing is granted per project:
+ * a project's access list only narrows who can see a restricted project.
+ */
 export type Action =
-  | "workspace.admin"
+  | "workspace.admin" // settings, members, roles, templates, approval rules — everything
+  | "audit.view" // workspace audit log
+  | "project.view" // open projects, drawings, versions, documents
   | "project.create"
-  | "project.view"
   | "project.edit" // edit working versions
-  | "project.manage" // members, settings, start version, submit
+  | "project.manage" // project settings, start / recall versions, release, variants
   | "project.export"
+  | "project.share" // restrict a project and manage its access list
+  | "project.archive" // archive / restore
+  | "project.delete" // delete permanently (never projects with released records unless the workspace allows it)
   | "review.comment"
-  | "review.decide"
-  | "review.approve"
+  | "review.decide" // request changes / reject in reviews they are assigned to
+  | "review.approve" // approve (= sign) in reviews they are assigned to
   | "signature.request"
   | "sign"
+  | "library.view" // browse and place organization components
   | "library.publish"
   | "library.approve"
-  /** browse and place components from the organization library (only checked for external users) */
-  | "library.view";
+  | "mcp.use" // connect AI assistants (MCP) with a read-only token
+  | "mcp.edit"; // ... with a token that may change working drafts (still limited by project.edit)
+
+export type PermissionInfo = { id: Action; label: string; hint: string; /** never granted to external partners' roles */ internal?: boolean };
+/** the permission catalog, grouped — the rows of Administration → Roles */
+export const PERMISSION_GROUPS: { group: string; items: PermissionInfo[] }[] = [
+  {
+    group: "Projects",
+    items: [
+      { id: "project.view", label: "View projects", hint: "Open projects, drawings, versions and documents" },
+      { id: "project.create", label: "Create & import projects", hint: "New projects, .qet / .volt imports", internal: true },
+      { id: "project.edit", label: "Edit drawings", hint: "Change working (draft) versions" },
+      { id: "project.manage", label: "Manage projects", hint: "Project settings, start and recall versions, variants, release" },
+      { id: "project.export", label: "Export", hint: "PDF, DXF, QElectroTech, wire lists, BOM" },
+      { id: "project.share", label: "Restrict access", hint: "Make a project restricted and choose who can see it", internal: true },
+      { id: "project.archive", label: "Archive & restore", hint: "Archived projects are read-only", internal: true },
+      { id: "project.delete", label: "Delete projects", hint: "Permanent; projects with released versions are protected by the workspace policy", internal: true },
+    ],
+  },
+  {
+    group: "Review & release",
+    items: [
+      { id: "review.comment", label: "Comment", hint: "Comment on drawings and reviews" },
+      { id: "signature.request", label: "Submit for review", hint: "Send a version to reviewers and approvers" },
+      { id: "review.decide", label: "Review", hint: "Request changes or reject in reviews they are assigned to" },
+      { id: "review.approve", label: "Approve & sign", hint: "The formal approval, signed with their typed name; counts toward release" },
+    ],
+  },
+  {
+    group: "Component library",
+    items: [
+      { id: "library.view", label: "Use the library", hint: "Browse and place organization components" },
+      { id: "library.publish", label: "Publish components", hint: "Create and submit components to the organization library", internal: true },
+      { id: "library.approve", label: "Approve components", hint: "Approve components for organization-wide use", internal: true },
+    ],
+  },
+  {
+    group: "AI assistants (MCP)",
+    items: [
+      { id: "mcp.use", label: "Connect AI (read)", hint: "Personal access tokens that read, check and comment — never more than the person may do" },
+      { id: "mcp.edit", label: "Connect AI (edit)", hint: "Tokens that may also change working drafts the person may edit" },
+    ],
+  },
+  {
+    group: "Workspace",
+    items: [
+      { id: "audit.view", label: "View audit log", hint: "Every workspace and project event", internal: true },
+      { id: "workspace.admin", label: "Administer workspace", hint: "Settings, members, roles, approval rules, templates — only the Admin role", internal: true },
+    ],
+  },
+];
+export const ALL_ACTIONS: Action[] = PERMISSION_GROUPS.flatMap((g) => g.items.map((i) => i.id));
+export const PERMISSION: Record<Action, PermissionInfo> = Object.fromEntries(PERMISSION_GROUPS.flatMap((g) => g.items.map((i) => [i.id, i]))) as Record<Action, PermissionInfo>;
 
 /** Role → allowed actions. These roles are assigned once at workspace level. */
 export const ROLE_ACTIONS: Record<BuiltinRole, Action[]> = {
-  ADMIN: ["workspace.admin", "project.create", "project.view", "project.edit", "project.manage", "project.export", "review.comment", "review.decide", "review.approve", "signature.request", "sign", "library.publish", "library.approve"],
-  OWNER: ["project.create", "project.view", "project.edit", "project.manage", "project.export", "review.comment", "signature.request", "library.publish"],
-  DESIGNER: ["project.create", "project.view", "project.edit", "project.export", "review.comment", "signature.request", "library.publish"],
-  REVIEWER: ["project.view", "project.export", "review.comment", "review.decide", "review.approve", "sign"],
-  APPROVER: ["project.view", "project.export", "review.comment", "review.decide", "review.approve", "sign"],
-  SIGNATORY: ["project.view", "project.export", "review.comment", "review.decide", "review.approve", "sign"],
-  VIEWER: ["project.view", "project.export"],
+  ADMIN: ALL_ACTIONS,
+  OWNER: ["project.view", "project.create", "project.edit", "project.manage", "project.export", "project.share", "project.archive", "review.comment", "signature.request", "library.view", "library.publish", "mcp.use", "mcp.edit"],
+  DESIGNER: ["project.view", "project.create", "project.edit", "project.export", "review.comment", "signature.request", "library.view", "library.publish", "mcp.use", "mcp.edit"],
+  REVIEWER: ["project.view", "project.export", "review.comment", "review.decide", "review.approve", "sign", "library.view", "mcp.use"],
+  APPROVER: ["project.view", "project.export", "review.comment", "review.decide", "review.approve", "sign", "library.view", "mcp.use"],
+  SIGNATORY: ["project.view", "project.export", "review.comment", "review.decide", "review.approve", "sign", "library.view", "mcp.use"],
+  VIEWER: ["project.view", "project.export", "library.view", "mcp.use"],
   GUEST: ["review.comment"],
 };
 
@@ -73,30 +134,34 @@ export function rolesAllow(roles: Role[], a: Action): boolean {
   return roles.some((r) => (isCustomRole(r) ? customActions.get(r.slice(7)) : ROLE_ACTIONS[r])?.includes(a));
 }
 
+/** every action the roles grant (for "what can I do" summaries) */
+export function actionsOf(roles: Role[]): Action[] {
+  return ALL_ACTIONS.filter((a) => rolesAllow(roles, a));
+}
+
 /* ------------------------------------------------------------------ */
 /* Custom roles                                                        */
 /* ------------------------------------------------------------------ */
 
 /**
- * What a custom role may grant. Never: workspace administration, creating projects, publishing or
- * approving library content — custom roles are for people outside the organization, who work
- * only on the projects they are assigned to.
+ * Custom roles are admin-defined sets of permissions. INTERNAL roles are for organization members
+ * and may hold any permission except workspace administration (only the Admin role). EXTERNAL roles
+ * are for partners outside the organization: they work only on projects assigned to them and never
+ * create, restrict, archive or delete projects, publish or approve library parts or read the audit log.
  */
-export const CUSTOM_ROLE_ACTIONS: { id: Action; label: string; hint: string }[] = [
-  { id: "project.view", label: "Open assigned projects", hint: "See drawings, versions and documents of the projects they are assigned to" },
-  { id: "project.edit", label: "Edit drawings", hint: "Change working versions" },
-  { id: "project.export", label: "Export", hint: "PDF, DXF, QElectroTech, wire lists, BOM" },
-  { id: "review.comment", label: "Comment", hint: "Comment on drawings and reviews" },
-  { id: "review.decide", label: "Review", hint: "Request changes or reject in reviews they are assigned to" },
-  { id: "review.approve", label: "Approve & sign", hint: "Give the formal approval, signed with their typed name; it counts toward the two approvals a release needs" },
-  { id: "project.manage", label: "Manage project", hint: "Start versions, submit for review, project settings" },
-  { id: "library.view", label: "Use the component library", hint: "Browse and place organization components (without: only what is already in their projects)" },
-];
+export type RoleAudience = "INTERNAL" | "EXTERNAL";
+export const CUSTOM_ROLE_ACTIONS: PermissionInfo[] = PERMISSION_GROUPS.flatMap((g) => g.items).filter((i) => !i.internal);
 export const CUSTOM_ALLOWED = new Set<Action>(CUSTOM_ROLE_ACTIONS.map((a) => a.id));
+export const INTERNAL_ALLOWED = new Set<Action>(ALL_ACTIONS.filter((a) => a !== "workspace.admin"));
+export const allowedFor = (audience: RoleAudience) => (audience === "INTERNAL" ? INTERNAL_ALLOWED : CUSTOM_ALLOWED);
+export const cleanRoleActions = (a: string[], audience: RoleAudience): Action[] => [...new Set(a)].filter((x): x is Action => allowedFor(audience).has(x as Action));
 
 /** custom role id → actions; filled by lib/customroles (server) on every request */
 const customActions = new Map<string, Action[]>();
-export function setCustomRoleActions(list: { id: string; actions: string }[]) {
+export function setCustomRoleActions(list: { id: string; actions: string; audience?: string }[]) {
   customActions.clear();
-  for (const r of list) customActions.set(r.id, r.actions.split(",").map((a) => a.trim()).filter((a): a is Action => CUSTOM_ALLOWED.has(a as Action)));
+  for (const r of list) {
+    const allowed = allowedFor(r.audience === "INTERNAL" ? "INTERNAL" : "EXTERNAL");
+    customActions.set(r.id, r.actions.split(",").map((a) => a.trim()).filter((a): a is Action => allowed.has(a as Action)));
+  }
 }

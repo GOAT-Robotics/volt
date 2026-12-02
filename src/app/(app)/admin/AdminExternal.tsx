@@ -1,6 +1,6 @@
 "use client";
 import * as React from "react";
-import { Copy, KeyRound, Link2, Mail, Pencil, Plus, Save, Trash2, UserPlus, UserX, UserCheck } from "lucide-react";
+import { Copy, KeyRound, Link2, Mail, Pencil, Trash2, UserPlus, UserX, UserCheck } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter } from "@/components/ui/dialog";
@@ -15,10 +15,6 @@ import type { AdminData } from "./AdminView";
 type Ext = AdminData["external"][number];
 type CRole = AdminData["customRoles"][number];
 
-const PRESETS: { name: string; description: string; actions: string[] }[] = [
-  { name: "External designer", description: "Draws and changes the projects they are assigned to; comments; exports.", actions: ["project.view", "project.edit", "project.export", "review.comment", "library.view"] },
-  { name: "External reviewer", description: "Reviews and comments on the projects they are assigned to.", actions: ["project.view", "project.export", "review.comment", "review.decide"] },
-];
 
 const dateOnly = (iso: string | null) => (iso ? iso.slice(0, 10) : "");
 /** end of the chosen day, local time */
@@ -31,7 +27,8 @@ export function ExternalTab({ data }: { data: AdminData }) {
   const [remove, setRemove] = React.useState<Ext | null>(null);
   const [link, setLink] = React.useState<{ who: string; url: string; expiresAt: string } | null>(null);
   const [q, setQ] = React.useState("");
-  const roles = new Map(data.customRoles.map((r) => [r.id, r]));
+  const extRoles = data.customRoles.filter((r) => r.audience === "EXTERNAL");
+  const roles = new Map(extRoles.map((r) => [r.id, r]));
   const projects = new Map(data.projects.map((p) => [p.id, p]));
   const list = data.external.filter((u) => !q || `${u.name} ${u.email} ${u.company}`.toLowerCase().includes(q.toLowerCase()));
 
@@ -53,7 +50,7 @@ export function ExternalTab({ data }: { data: AdminData }) {
         actions={
           <>
             <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter…" className="w-44" aria-label="Filter external users" />
-            <Button size="xs" variant="primary" disabled={!data.customRoles.length} title={data.customRoles.length ? undefined : "Create a custom role first"} onClick={() => setEdit("new")}>
+            <Button size="xs" variant="primary" disabled={!extRoles.length} title={extRoles.length ? undefined : "Create a role for external partners first (Roles & permissions)"} onClick={() => setEdit("new")}>
               <UserPlus /> Add external user
             </Button>
           </>
@@ -140,7 +137,7 @@ export function ExternalTab({ data }: { data: AdminData }) {
         )}
       </Section>
 
-      <CustomRoles roles={data.customRoles} external={data.external} />
+      <p className="px-1 text-2xs text-muted">Roles for external partners are defined under Roles & permissions (audience “External partners”).</p>
 
       {edit && <ExternalDialog user={edit === "new" ? null : edit} data={data} roles={roles} onClose={() => setEdit(null)} onLink={setLink} />}
       {remove && (
@@ -166,7 +163,7 @@ function ExternalDialog({ user, data, roles, onClose, onLink }: { user: Ext | nu
   const [name, setName] = React.useState(user?.name ?? "");
   const [email, setEmail] = React.useState(user?.email ?? "");
   const [company, setCompany] = React.useState(user?.company ?? "");
-  const [roleId, setRoleId] = React.useState(user?.roleId ?? data.customRoles[0]?.id ?? "");
+  const [roleId, setRoleId] = React.useState(user?.roleId ?? data.customRoles.find((r) => r.audience === "EXTERNAL")?.id ?? "");
   const [pids, setPids] = React.useState<string[]>(user?.projectIds ?? []);
   const [until, setUntil] = React.useState(dateOnly(user?.accessUntil ?? null));
   const [send, setSend] = React.useState(data.mailConfigured);
@@ -207,7 +204,7 @@ function ExternalDialog({ user, data, roles, onClose, onLink }: { user: Ext | nu
           </Field>
           <Field label="Role *" hint={role ? `${role.description || "Custom role"} — ${role.actions.map((a) => CUSTOM_ROLE_ACTIONS.find((x) => x.id === a)?.label ?? a).join(", ")}` : undefined}>
             <NativeSelect required value={roleId} onChange={(e) => setRoleId(e.target.value)}>
-              {data.customRoles.map((r) => (
+              {data.customRoles.filter((r) => r.audience === "EXTERNAL").map((r) => (
                 <option key={r.id} value={r.id}>
                   {r.name}
                 </option>
@@ -278,101 +275,5 @@ function LinkDialog({ who, url, expiresAt, onClose }: { who: string; url: string
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  );
-}
-
-function CustomRoles({ roles, external }: { roles: CRole[]; external: Ext[] }) {
-  const [run, busy] = useMutation();
-  const [drafts, setDrafts] = React.useState<Record<string, CRole>>({});
-  const [del, setDel] = React.useState<CRole | null>(null);
-  const used = (id: string) => external.filter((u) => u.roleId === id).length;
-  const create = (p: { name: string; description: string; actions: string[] }) => {
-    let name = p.name;
-    for (let i = 2; roles.some((r) => r.name === name); i++) name = `${p.name} ${i}`;
-    void run(() => api("/api/admin/roles", { method: "POST", json: { ...p, name } }), `Role “${name}” created`);
-  };
-  return (
-    <Section
-      title="Custom roles"
-      description="What external users may do in the projects they are assigned to. Workspace administration, creating projects and publishing or approving library parts are never part of a custom role."
-      actions={
-        <>
-          {PRESETS.map((p) => (
-            <Button key={p.name} size="xs" variant="secondary" disabled={busy} onClick={() => create(p)}>
-              <Plus /> {p.name}
-            </Button>
-          ))}
-          <Button size="xs" variant="secondary" disabled={busy} onClick={() => create({ name: "New role", description: "", actions: ["project.view"] })}>
-            <Plus /> Empty role
-          </Button>
-        </>
-      }
-    >
-      {!roles.length ? (
-        <Empty icon={<KeyRound />} title="No custom roles">
-          Start from “External designer” or “External reviewer” and adjust it.
-        </Empty>
-      ) : (
-        <div className="divide-y divide-border">
-          {roles.map((r0) => {
-            const r = drafts[r0.id] ?? r0;
-            const dirty = !!drafts[r0.id];
-            const set = (p: Partial<CRole>) => setDrafts((d) => ({ ...d, [r0.id]: { ...r, ...p } }));
-            return (
-              <div key={r0.id} className="space-y-2 p-3">
-                <div className="flex items-center gap-2">
-                  <Input value={r.name} onChange={(e) => set({ name: e.target.value })} className="w-56 font-medium" aria-label="Role name" />
-                  <Input value={r.description} onChange={(e) => set({ description: e.target.value })} placeholder="Description" className="flex-1" aria-label="Role description" />
-                  <Badge>{used(r0.id)} user{used(r0.id) === 1 ? "" : "s"}</Badge>
-                  <Button
-                    size="xs"
-                    variant="primary"
-                    disabled={!dirty || busy || !r.name.trim()}
-                    onClick={async () => {
-                      if (await run(() => api(`/api/admin/roles/${r0.id}`, { method: "PATCH", json: { name: r.name, description: r.description, actions: r.actions } }), "Role saved"))
-                        setDrafts(({ [r0.id]: _, ...d }) => d);
-                    }}
-                  >
-                    <Save /> Save
-                  </Button>
-                  <Button size="xs" variant="danger-ghost" disabled={busy || used(r0.id) > 0} title={used(r0.id) ? "In use — give its users another role first" : "Delete role"} onClick={() => setDel(r0)} aria-label={`Delete ${r0.name}`}>
-                    <Trash2 />
-                  </Button>
-                </div>
-                <div className="grid grid-cols-1 gap-x-4 gap-y-0.5 sm:grid-cols-2 lg:grid-cols-3">
-                  {CUSTOM_ROLE_ACTIONS.map((a) => (
-                    <label key={a.id} className="flex cursor-pointer items-start gap-2 rounded px-1.5 py-1 hover:bg-hover" title={a.hint}>
-                      <Checkbox
-                        className="mt-0.5"
-                        checked={r.actions.includes(a.id)}
-                        disabled={a.id === "project.view"}
-                        onCheckedChange={(c) => set({ actions: c ? [...r.actions, a.id] : r.actions.filter((x) => x !== a.id) })}
-                      />
-                      <span>
-                        <span className="block text-xs">{a.label}</span>
-                        {a.hint && <span className="block text-2xs text-subtle">{a.hint}</span>}
-                      </span>
-                    </label>
-                  ))}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-      {del && (
-        <PromptDialog
-          open
-          danger
-          onOpenChange={(o) => !o && setDel(null)}
-          title={`Delete role “${del.name}”?`}
-          description="Nobody has this role. This cannot be undone."
-          confirmLabel="Delete role"
-          onConfirm={async () => {
-            if (await run(() => api(`/api/admin/roles/${del.id}`, { method: "DELETE" }), "Role deleted")) setDel(null);
-          }}
-        />
-      )}
-    </Section>
   );
 }

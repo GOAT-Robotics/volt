@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { route, body } from "@/lib/api";
-import { apiCtx, HttpError } from "@/lib/session";
+import { apiCtx, can, HttpError } from "@/lib/session";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { rateLimit } from "@/lib/ratelimit";
@@ -27,6 +27,8 @@ export const POST = route(async (req) => {
   rateLimit(`token.create:${ctx.user.id}`, 10);
   if (!ctx.settings.mcp.enabled) throw new HttpError(403, "The MCP server is turned off for this workspace");
   const b = await body(req, Body);
+  if (!can(ctx, "mcp.use")) throw new HttpError(403, "Your role does not include connecting AI assistants — ask a workspace admin");
+  if (b.scope === "EDIT" && !can(ctx, "mcp.edit")) throw new HttpError(403, "Your role allows read-only AI access — create a read-only token");
   const active = await db.apiToken.count({ where: { userId: ctx.user.id, revokedAt: null } });
   if (active >= 20) throw new HttpError(409, "You have 20 tokens — revoke one you no longer use first");
   const { token, row } = await createToken(ctx, { name: b.name, scope: b.scope, days: b.days });

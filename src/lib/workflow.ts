@@ -6,7 +6,8 @@ import { day, notify, projectLabel, rows, versionLabel, when } from "./notify";
 import { HttpError, type Ctx } from "./session";
 import { parseSettings, type ApprovalPolicy } from "./settings";
 import { effectivePolicy } from "./projects";
-import { usersInGroup, userCan } from "./access";
+import { usersInGroup, userCan, projectAudience } from "./access";
+import { stepAssignments, stepsFor } from "./approvals";
 import { rolesAllow, type Role } from "./roles";
 import type { VersionAccess } from "./versioning";
 import { computeFlow, type Flow, type FlowInput } from "./flow";
@@ -49,6 +50,7 @@ export async function applyExpiry(versionId: string): Promise<void> {
     const old = await db.reviewAssignment.findMany({ where: { reviewId: r.id, decision: "APPROVED", decidedAt: { lt: cutoff } } });
     if (!old.length) return;
     await db.reviewAssignment.updateMany({ where: { id: { in: old.map((a) => a.id) } }, data: { decision: "PENDING", reason: "Approval expired", decidedAt: null, decidedById: null } });
+    await uncoverSteps(r.id);
     await invalidateApprovals({ versionId, reviewId: r.id, signatoryIds: old.map((a) => a.decidedById ?? "").filter(Boolean) }, `Approval expired after ${days} days`);
     return;
   }
@@ -59,13 +61,21 @@ export async function applyExpiry(versionId: string): Promise<void> {
       ...(r
         ? [
             db.review.update({ where: { id: r.id }, data: { status: "OPEN", closedAt: null } }),
-            db.reviewAssignment.updateMany({ where: { reviewId: r.id, decision: "APPROVED" }, data: { decision: "PENDING", reason: "Approval expired", decidedAt: null, decidedById: null } }),
+            db.reviewAssignment.updateMany({ where: { reviewId: r.id, decision: { in: ["APPROVED", "COVERED"] } }, data: { decision: "PENDING", reason: "Approval expired", decidedAt: null, decidedById: null } }),
           ]
         : []),
       db.signature.updateMany({ where: { versionId, status: "REQUESTED" }, data: { status: "CANCELLED", declineReason: "Approval expired" } }),
     ]);
     await audit({ workspaceId: v.project.workspaceId, projectId: v.projectId, versionId, type: "version.status", data: { from: "APPROVED", to: "IN_REVIEW", reason: `Approval expired after ${days} days` } });
   }
+}
+
+/** a required step whose approval was taken back is open again for all its people */
+async function uncoverSteps(reviewId: string) {
+  const a = await db.reviewAssignment.findMany({ where: { reviewId, stepId: { not: null } }, select: { stepId: true, decision: true } });
+  const done = new Set(a.filter((x) => x.decision === "APPROVED").map((x) => x.stepId!));
+  const reopen = [...new Set(a.filter((x) => x.decision === "COVERED" && !done.has(x.stepId!)).map((x) => x.stepId!))];
+  if (reopen.length) await db.reviewAssignment.updateMany({ where: { reviewId, stepId: { in: reopen }, decision: "COVERED" }, data: { decision: "PENDING", reason: null } });
 }
 
 /** applyExpiry for every version of a project, with one signature update and one policy lookup */
@@ -94,8 +104,12 @@ async function openCommentCount(versionId: string) {
 /** Global blockers that prevent the review from completing (independent of the viewer). */
 async function reviewBlockers(r: ReviewWithAssignments, policy: ApprovalPolicy): Promise<string[]> {
   const out: string[] = [];
-  const pending = r.assignments.filter((a) => a.canApprove && a.decision !== "APPROVED");
-  if (pending.length) out.push(`Waiting for ${pending.map((a) => a.groupName ?? assigneeName(a)).join(", ")}`);
+  const pending = r.assignments.filter((a) => a.canApprove && a.decision === "PENDING");
+  if (pending.length) out.push(`Waiting for ${[...new Set(pending.map(pendingName))].join(", ")}`);
+  // mandatory steps: each needs one approval, whatever else happened
+  const steps = new Map<string, string>();
+  for (const a of r.assignments) if (a.stepId) steps.set(a.stepId, a.stepName ?? "required step");
+  for (const [id, name] of steps) if (!r.assignments.some((a) => a.stepId === id && a.decision === "APPROVED") && !pending.some((a) => a.stepId === id)) out.push(`Required approval “${name}” is missing`);
   const have = distinctApprovers(r);
   if (have < policy.minApprovals) out.push(`${policy.minApprovals - have} more approval${policy.minApprovals - have === 1 ? "" : "s"} required (policy minimum ${policy.minApprovals})`);
   if (policy.requireCommentsResolved) {
@@ -107,6 +121,10 @@ async function reviewBlockers(r: ReviewWithAssignments, policy: ApprovalPolicy):
 const names = new Map<string, string>();
 function assigneeName(a: { userId: string | null }) {
   return (a.userId && names.get(a.userId)) || "reviewer";
+}
+/** a required step shows as "Safety sign-off" (any of its people), others by name */
+function pendingName(a: { userId: string | null; groupName: string | null; stepName: string | null }) {
+  return a.stepName ? `${a.stepName} (required)` : (a.groupName ?? assigneeName(a));
 }
 async function primeNames(r: ReviewWithAssignments) {
   const ids = r.assignments.flatMap((a) => [a.userId, a.decidedById]).filter((x): x is string => !!x);
@@ -184,6 +202,7 @@ export async function reviewInfo(ctx: Ctx, versionId: string, roles: Role[]) {
           order: a.order,
           userName: ai ? ai.who?.name ?? null : a.userId ? names.get(a.userId) ?? null : null,
           groupName: ai ? ai.group : a.groupName,
+          stepName: a.stepName,
           canApprove: a.canApprove,
           decision: a.decision,
           reason: a.reason,
@@ -286,6 +305,10 @@ export async function decide(ctx: Ctx, reviewId: string, projectRoles: Role[], d
     db.$transaction([
       db.reviewAssignment.updateMany({ where: { id: { in: targets.map((a) => a.id) }, decision: "PENDING" }, data: { decision, reason: reason.trim() || null, decidedById: ctx.user.id, decidedAt: at } }),
       ...(approval ? [db.signature.create({ data: approval })] : []),
+      // one approval covers a required step: its other people need not approve any more
+      ...(decision === "APPROVED" && targets.some((a) => a.stepId)
+        ? [db.reviewAssignment.updateMany({ where: { reviewId: r.id, stepId: { in: targets.filter((a) => a.stepId).map((a) => a.stepId!) }, decision: "PENDING", id: { notIn: targets.map((a) => a.id) } }, data: { decision: "COVERED", reason: `Covered by ${ctx.user.name}`, decidedAt: at } })]
+        : []),
     ]),
   );
   if (!(u as { count: number }).count) {
@@ -387,28 +410,43 @@ export async function startReview(
   input: { reviewers: { userId: string }[]; dueDate: Date | null; instructions: string; sequential: boolean },
 ) {
   const policy = await policyForProject(v.project);
-  const assignments: { order: number; userId?: string; groupId?: string; groupName?: string; canApprove: boolean }[] = [];
+  const ws = await db.workspace.findUnique({ where: { id: v.project.workspaceId } });
+  const project = await db.project.findUnique({ where: { id: v.projectId }, select: { visibility: true, approvalSteps: true } });
+  const steps = stepsFor(parseSettings(ws?.settings), { approvalSteps: project?.approvalSteps });
+  const stepPeople = new Set(steps.flatMap((s) => s.userIds));
+  const audience = new Map((await projectAudience(v.projectId, v.project.workspaceId)).map((a) => [a.userId, a.roles]));
+  const assignments: { order: number; userId?: string; groupId?: string; groupName?: string; canApprove: boolean; stepId?: string; stepName?: string }[] = [];
   const seen = new Set<string>();
   let order = 0;
   for (const rv of input.reviewers) {
     if (seen.has(rv.userId)) continue;
     seen.add(rv.userId);
-    const member = await db.projectMember.findUnique({ where: { projectId_userId: { projectId: v.projectId, userId: rv.userId } }, include: { user: true } });
-    if (!member || member.user.disabled) throw new HttpError(400, "Reviewer must be an active member of this project");
-    const canDecide = await userCan(member.user.id, v.project.workspaceId, v.projectId, "review.decide");
-    if (!canDecide) throw new HttpError(400, `${member.user.name} does not have a workspace Reviewer or Approver role`);
-    const canApprove = await userCan(member.user.id, v.project.workspaceId, v.projectId, "review.approve");
-    assignments.push({ order: order++, userId: member.user.id, canApprove });
+    // already asked through a mandatory step
+    if (stepPeople.has(rv.userId)) continue;
+    const user = await db.user.findUnique({ where: { id: rv.userId } });
+    if (!user || user.disabled) throw new HttpError(400, "Reviewer not found or disabled");
+    if (!audience.has(user.id)) throw new HttpError(400, `${user.name} cannot see this project${project?.visibility === "RESTRICTED" ? " (it is restricted — add them to its access list first)" : ""}`);
+    const canDecide = await userCan(user.id, v.project.workspaceId, v.projectId, "review.decide");
+    if (!canDecide) throw new HttpError(400, `${user.name}'s role does not allow reviewing`);
+    const canApprove = await userCan(user.id, v.project.workspaceId, v.projectId, "review.approve");
+    assignments.push({ order: order++, userId: user.id, canApprove });
   }
+  // mandatory approval steps: added here, whatever the submitter chose
+  const self = policy.allowSelfApproval ? new Set<string>() : new Set([ctx.user.id, v.createdById]);
+  assignments.push(...(await stepAssignments(v.project.workspaceId, steps, { exclude: self, startOrder: order })));
   const approvers = assignments.filter((a) => a.canApprove);
   if (!assignments.length) throw new HttpError(400, "Add at least one reviewer");
-  if (approvers.length < policy.minApprovals) throw new HttpError(400, `Policy requires at least ${policy.minApprovals} project member${policy.minApprovals === 1 ? "" : "s"} with the workspace Approver role`);
+  const possible = new Set(approvers.map((a) => a.userId ?? a.groupId));
+  if (possible.size < policy.minApprovals) throw new HttpError(400, `Policy requires at least ${policy.minApprovals} different approvers — add people whose role may approve`);
   if (!policy.allowSelfApproval) {
-    const eligibleApprovers = approvers.filter((a) => a.groupId || (a.userId !== ctx.user.id && a.userId !== v.createdById));
-    if (eligibleApprovers.length < policy.minApprovals) {
+    const eligibleApprovers = new Set(approvers.filter((a) => a.groupId || (a.userId !== ctx.user.id && a.userId !== v.createdById)).map((a) => a.userId ?? a.groupId));
+    if (eligibleApprovers.size < policy.minApprovals) {
       throw new HttpError(400, `Policy requires ${policy.minApprovals} eligible approver${policy.minApprovals === 1 ? "" : "s"}; authors and submitters do not count when self-approval is disabled`);
     }
   }
+  // a restricted project: everyone asked to review must be able to open it
+  if (project?.visibility === "RESTRICTED")
+    for (const a of assignments) if (a.userId) await db.projectMember.upsert({ where: { projectId_userId: { projectId: v.projectId, userId: a.userId } }, update: {}, create: { projectId: v.projectId, userId: a.userId, roles: "" } });
   const now = new Date();
   const res = await db.version.updateMany({ where: { id: v.id, status: { in: ["DRAFT", "CHANGES_REQUESTED"] } }, data: { status: "IN_REVIEW", submittedAt: now } });
   if (!res.count) throw new HttpError(409, "This version can no longer be submitted");
@@ -464,7 +502,7 @@ export async function versionFlow(ctx: Ctx, a: VersionAccess, roles: Role[]): Pr
     const approved = r.assignments.filter((x) => x.canApprove && x.decision === "APPROVED");
     review = {
       status: r.status,
-      pending: r.status === "OPEN" ? r.assignments.filter((x) => x.canApprove && x.decision !== "APPROVED").map(who) : [],
+      pending: r.status === "OPEN" ? [...new Set(r.assignments.filter((x) => x.canApprove && x.decision === "PENDING").map((x) => (x.stepName && x.userId !== me ? `${x.stepName} (required)` : who(x))))] : [],
       approvedBy: [...new Set(approved.map((x) => (x.decidedById === me ? "you" : (x.decidedById && names.get(x.decidedById)) || who(x))))],
       canDecide: info.canDecide,
       canApprove: info.canApprove,

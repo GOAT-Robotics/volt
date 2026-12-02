@@ -69,10 +69,10 @@ function Setup({ url, token }: { url: string; token: string }) {
   );
 }
 
-function CreateDialog({ url, onClose }: { url: string; onClose: () => void }) {
+function CreateDialog({ url, canEdit, onClose }: { url: string; canEdit: boolean; onClose: () => void }) {
   const router = useRouter();
   const [name, setName] = React.useState("Claude");
-  const [scope, setScope] = React.useState<"EDIT" | "READ">("EDIT");
+  const [scope, setScope] = React.useState<"EDIT" | "READ">(canEdit ? "EDIT" : "READ");
   const [days, setDays] = React.useState("90");
   const [busy, setBusy] = React.useState(false);
   const [made, setMade] = React.useState<string | null>(null);
@@ -96,9 +96,9 @@ function CreateDialog({ url, onClose }: { url: string; onClose: () => void }) {
             <Field label="Name" hint="Where you will use it, e.g. Claude Code on my laptop">
               <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} autoFocus />
             </Field>
-            <Field label="Access">
+            <Field label="Access" hint={canEdit ? "Never more than your role allows in each project." : "Your role allows read-only AI access."}>
               <NativeSelect value={scope} onChange={(e) => setScope(e.target.value as "EDIT" | "READ")}>
-                <option value="EDIT">Read, comment and edit working drafts</option>
+                <option value="EDIT" disabled={!canEdit}>Read, comment and edit working drafts</option>
                 <option value="READ">Read and check only</option>
               </NativeSelect>
             </Field>
@@ -138,14 +138,14 @@ function CreateDialog({ url, onClose }: { url: string; onClose: () => void }) {
   );
 }
 
-export function ConnectView({ url, enabled, allowEdits, workspace, tokens, tools }: { url: string; enabled: boolean; allowEdits: boolean; workspace: string; tokens: Token[]; tools: ToolRow[] }) {
+export function ConnectView({ url, enabled, allowEdits, canEdit, workspace, tokens, tools }: { url: string; enabled: boolean; allowEdits: boolean; /** the role allows edit tokens (mcp.edit) */ canEdit: boolean; workspace: string; tokens: Token[]; tools: ToolRow[] }) {
   const [creating, setCreating] = React.useState(false);
   const [revoke, setRevoke] = React.useState<Token | null>(null);
   const [run] = useMutation();
   const groups: { access: ToolRow["access"]; title: string; icon: React.ReactNode; hint: string }[] = [
     { access: "read", title: "Read & check", icon: <Eye />, hint: "Any token" },
     { access: "comment", title: "Review comments", icon: <MessageSquare />, hint: "Edit tokens" },
-    { access: "edit", title: "Change working drafts", icon: <PenLine />, hint: allowEdits ? "Edit tokens, with your Edit role" : "Turned off by your admin" },
+    { access: "edit", title: "Change working drafts", icon: <PenLine />, hint: !allowEdits ? "Turned off by your admin" : canEdit ? "Edit tokens, in projects your role may edit" : "Not included in your role" },
   ];
   return (
     <div>
@@ -256,7 +256,7 @@ export function ConnectView({ url, enabled, allowEdits, workspace, tokens, tools
           </p>
         </Section>
       </div>
-      {creating && <CreateDialog url={url} onClose={() => setCreating(false)} />}
+      {creating && <CreateDialog url={url} canEdit={canEdit && allowEdits} onClose={() => setCreating(false)} />}
       <PromptDialog
         open={!!revoke}
         onOpenChange={(o) => !o && setRevoke(null)}

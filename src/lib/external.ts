@@ -50,6 +50,7 @@ export async function listExternal(workspaceId: string): Promise<ExternalUser[]>
 export async function assertRole(workspaceId: string, roleId: string) {
   const r = await db.customRole.findFirst({ where: { id: roleId, workspaceId } });
   if (!r) throw new HttpError(400, "Pick a custom role of this workspace");
+  if (r.audience === "INTERNAL") throw new HttpError(400, `“${r.name}” is a role for organization members — pick a role for external partners`);
   return r;
 }
 

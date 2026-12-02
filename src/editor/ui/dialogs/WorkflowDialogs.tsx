@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { X, User, GitCompare, Loader2, ArrowRight, GripVertical, Paperclip } from "lucide-react";
+import { X, User, GitCompare, Loader2, ArrowRight, GripVertical, Paperclip, Lock } from "lucide-react";
 import { useEditor } from "../../store";
 import { useEditorUI } from "../context";
 import { Dialog, DialogContent, DialogFooter } from "@/components/ui/dialog";
@@ -87,23 +87,29 @@ export function SubmitDialog({ onClose }: { onClose: () => void }) {
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [policy, setPolicy] = useState<{ minApprovals: number; sequentialDefault: boolean; requireCommentsResolved: boolean; allowSelfApproval: boolean } | null>(null);
+  // mandatory approval steps: added by the server, shown here locked
+  const [steps, setSteps] = useState<{ id: string; name: string; source: string; people: { id: string; name: string }[] }[]>([]);
   useEffect(() => {
     if (!projectId) return;
-    api<{ approval: typeof policy }>(`/api/workspace/policy?projectId=${encodeURIComponent(projectId)}`)
+    api<{ approval: typeof policy; steps?: typeof steps; defaultReviewers?: { id: string; name: string; email: string; roles: string[] }[] }>(`/api/workspace/policy?projectId=${encodeURIComponent(projectId)}`)
       .then((j) => {
         setPolicy(j.approval);
         if (j.approval) setSequential(j.approval.sequentialDefault);
+        setSteps(j.steps ?? []);
+        const inSteps = new Set((j.steps ?? []).flatMap((s) => s.people.map((p) => p.id)));
+        setReviewers((cur) => (cur.length ? cur : (j.defaultReviewers ?? []).filter((r) => !inSteps.has(r.id)).map((r) => ({ kind: "user" as const, ...r }))));
       })
       .catch(() => {});
   }, [projectId]);
+  const stepPeople = useMemo(() => new Set(steps.flatMap((s) => s.people.map((p) => p.id))), [steps]);
   useEffect(() => {
     const t = setTimeout(async () => {
       if (!projectId || !q.trim()) return setSugg([]);
       const u = await api<{ users: { id: string; name: string; email: string; roles: string[] }[] }>(`/api/users?q=${encodeURIComponent(q)}&role=review&projectId=${encodeURIComponent(projectId)}`).catch(() => ({ users: [] }));
-      setSugg(u.users.map((x) => ({ kind: "user" as const, ...x })).filter((r) => !reviewers.some((x) => x.id === r.id)).slice(0, 8));
+      setSugg(u.users.map((x) => ({ kind: "user" as const, ...x })).filter((r) => !reviewers.some((x) => x.id === r.id) && !stepPeople.has(r.id)).slice(0, 8));
     }, 150);
     return () => clearTimeout(t);
-  }, [q, reviewers, projectId]);
+  }, [q, reviewers, projectId, stepPeople]);
   if (!v) return null;
   const submit = async () => {
     setBusy(true);
@@ -141,7 +147,7 @@ export function SubmitDialog({ onClose }: { onClose: () => void }) {
         <div className="space-y-3">
           <Field label="Reviewers & approvers" hint={policy ? `Policy: at least ${policy.minApprovals} approval${policy.minApprovals === 1 ? "" : "s"}${policy.requireCommentsResolved ? ", all comments resolved" : ""}${policy.allowSelfApproval ? "" : ", authors can’t approve their own work"}.` : undefined}>
             <div className="relative">
-              <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search project members…" />
+              <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search people who can see this project…" />
               {sugg.length > 0 && (
                 <ul className="absolute z-20 mt-1 w-full rounded-md border border-border bg-panel p-1 shadow-pop">
                   {sugg.map((s) => (
@@ -195,6 +201,23 @@ export function SubmitDialog({ onClose }: { onClose: () => void }) {
               ))}
             </ul>
           )}
+          {steps.length > 0 && (
+            <div className="rounded-md border border-border bg-panel-2">
+              <p className="flex items-center gap-1.5 border-b border-border px-2 py-1 text-2xs font-medium text-muted">
+                <Lock className="size-3" /> Required approvals — added automatically, cannot be removed{sequential ? " (after the reviewers above)" : ""}
+              </p>
+              <ul className="divide-y divide-border">
+                {steps.map((st) => (
+                  <li key={st.id} className="flex items-center gap-2 px-2 py-1 text-xs">
+                    <Lock className="size-3 text-subtle" />
+                    <span className="font-medium">{st.name}</span>
+                    <span className="truncate text-2xs text-muted">{st.people.length ? st.people.map((p) => p.name).join(" or ") : "nobody may approve — ask an admin"}</span>
+                    <Badge className="ml-auto">{st.source === "project" ? "project rule" : "workspace rule"}</Badge>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           <label className="flex items-center gap-2 text-xs">
             <Switch checked={sequential} onCheckedChange={setSequential} /> Sequential approval (in the order above)
           </label>
@@ -220,7 +243,7 @@ export function SubmitDialog({ onClose }: { onClose: () => void }) {
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={!reviewers.length || busy} onClick={submit}>
+          <Button variant="primary" disabled={(!reviewers.length && !steps.length) || busy} onClick={submit}>
             {busy && <Loader2 className="animate-spin" />} Submit & freeze
           </Button>
         </DialogFooter>

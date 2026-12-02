@@ -25,7 +25,6 @@ export async function submitForReview(ctx: Ctx, id: string, b: SubmitInput, o: {
   if (!a.can("project.edit") && !a.can("project.manage")) throw new HttpError(403, "You cannot submit this version");
   if (!["DRAFT", "CHANGES_REQUESTED"].includes(a.version.status)) throw new HttpError(409, "Only draft versions can be submitted");
   if (a.project.state !== "ACTIVE") throw new HttpError(409, "Project is archived");
-  if (!b.reviewers.length) throw new HttpError(400, "Add at least one reviewer");
   const doc = parseDoc(a.version.doc);
   const missing = missingFields(doc, await requiredFieldsFor(a.project));
   if (missing.length) throw new HttpError(400, `Fill in the required project properties first: ${missing.join(", ")}`);

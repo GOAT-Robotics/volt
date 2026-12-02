@@ -7,7 +7,9 @@ import { effectivePolicy } from "@/lib/projects";
 import { auditLabel, describeAudit } from "@/lib/describe";
 import { isAdmin, isGuestCtx, isOutsider, canShareProject } from "@/lib/access";
 import { roleNames } from "@/lib/customroles";
-import { parseRoles } from "@/lib/roles";
+import { actionsOf, parseRoles, PERMISSION, rolesAllow } from "@/lib/roles";
+import { approversOf, stepsFor } from "@/lib/approvals";
+import { parseProjectSteps } from "@/lib/settings";
 import type { CompatReport } from "@/core/model";
 import { projectPreview } from "@/lib/og/preview";
 import { previewMetadata } from "@/lib/og/meta";
@@ -56,6 +58,13 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
     effectivePolicy(project, ctx.settings),
     db.variant.findMany({ where: { projectId }, orderBy: { createdAt: "asc" } }),
   ]);
+  // mandatory approval steps, with the people's names (and whether they may still approve)
+  const wsSteps = stepsFor(ctx.settings, { approvalSteps: "[]" });
+  const pSteps = parseProjectSteps(project.approvalSteps);
+  const stepUsers = await approversOf(project.workspaceId, [...new Set([...wsSteps, ...pSteps].flatMap((st) => st.userIds))]);
+  const stepNames = new Map((await db.user.findMany({ where: { id: { in: [...new Set([...wsSteps, ...pSteps].flatMap((st) => st.userIds))] } }, select: { id: true, name: true } })).map((u) => [u.id, u.name]));
+  const stepRow = (st: { id: string; name: string; userIds: string[] }) => ({ id: st.id, name: st.name, people: st.userIds.map((u) => ({ id: u, name: stepNames.get(u) ?? "Unknown", ok: stepUsers.has(u) })) });
+  const audienceCount = full ? (await db.membership.findMany({ where: { workspaceId: project.workspaceId, user: { disabled: false, external: false, isGuest: false } }, select: { roles: true } })).filter((m) => rolesAllow(parseRoles(m.roles), "project.view")).length : 0;
   const memberMemberships = await db.membership.findMany({ where: { workspaceId: project.workspaceId, userId: { in: members.map((m) => m.userId) } } });
   const memberRoles = new Map(memberMemberships.map((m) => [m.userId, roleNames(parseRoles(m.roles))]));
   const uids = new Set<string>();
@@ -75,7 +84,16 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
 
   const data: ProjectData = {
     me: { id: ctx.user.id, name: ctx.user.name, isAdmin: isAdmin(ctx) && project.workspaceId === ctx.workspace.id },
-    perms: { manage: canManage, requestSignatures: canRequestSignatures, share: canShareProject(ctx, canManage), edit: can("project.edit"), export: canExport, view: can("project.view"), approve: can("review.approve") },
+    perms: { manage: canManage, requestSignatures: canRequestSignatures, share: canShareProject(ctx, canManage), edit: can("project.edit"), export: canExport, view: can("project.view"), approve: can("review.approve"), archive: can("project.archive"), delete: can("project.delete") },
+    access: {
+      visibility: project.visibility === "RESTRICTED" ? "RESTRICTED" : "WORKSPACE",
+      workspaceAudience: audienceCount,
+      myRoles: roleNames(ctx.roles),
+      myPermissions: actionsOf(ctx.roles).map((a) => PERMISSION[a].label),
+      workspaceSteps: full ? wsSteps.map(stepRow) : [],
+      projectSteps: full ? pSteps.map(stepRow) : [],
+      deleteReleased: ctx.settings.access.deleteReleased,
+    },
     project: {
       id: project.id,
       name: project.name,
@@ -84,6 +102,7 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
       tags: J.parse<string[]>(project.tags, []),
       folderId: project.folderId,
       state: project.state,
+      visibility: project.visibility === "RESTRICTED" ? "RESTRICTED" : "WORKSPACE",
       versionScheme: project.versionScheme,
       customScheme: project.customScheme,
       createdAt: project.createdAt.toISOString(),

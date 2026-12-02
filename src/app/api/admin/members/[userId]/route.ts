@@ -4,11 +4,12 @@ import { apiCtx, HttpError } from "@/lib/session";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { assertAdmin } from "@/lib/access";
-import { ROLES, joinRoles, parseRoles } from "@/lib/roles";
+import { joinRoles, parseRoles } from "@/lib/roles";
+import { memberRoles } from "@/lib/customroles";
 
 export const runtime = "nodejs";
 
-const Patch = z.object({ roles: z.array(z.enum(ROLES)).optional(), disabled: z.boolean().optional() });
+const Patch = z.object({ roles: z.array(z.string()).max(12).optional(), disabled: z.boolean().optional() });
 
 async function adminsLeft(workspaceId: string, exceptUserId: string) {
   const rows = await db.membership.findMany({ where: { workspaceId, userId: { not: exceptUserId }, user: { disabled: false } } });
@@ -25,6 +26,7 @@ export const PATCH = route<{ userId: string }>(async (req, { params }) => {
   if (m.user.external) throw new HttpError(409, "External users are managed under Administration → External users");
   const wasAdmin = parseRoles(m.roles).includes("ADMIN");
   if (b.roles) {
+    b.roles = await memberRoles(ctx.workspace.id, b.roles);
     if (wasAdmin && !b.roles.includes("ADMIN") && !(await adminsLeft(ctx.workspace.id, userId))) throw new HttpError(409, "The workspace needs at least one active administrator");
     // manual edit makes the membership MANUAL so the next sign-in does not overwrite it
     await db.membership.update({ where: { id: m.id }, data: { roles: joinRoles(b.roles), source: "MANUAL" } });

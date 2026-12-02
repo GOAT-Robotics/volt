@@ -50,7 +50,7 @@ export type ReviewInfo = {
     instructions: string;
     sequential: boolean;
     submittedBy: string;
-    assignments: { id: string; order: number; userName: string | null; groupName: string | null; decision: string; reason: string | null; decidedAt: string | null; decidedByName: string | null }[];
+    assignments: { id: string; order: number; userName: string | null; groupName: string | null; stepName?: string | null; decision: string; reason: string | null; decidedAt: string | null; decidedByName: string | null }[];
   } | null;
   canDecide: boolean;
   canApprove: boolean;
@@ -284,7 +284,10 @@ export function ReviewBox({ info, reload }: { info: ReviewInfo; reload: () => vo
           <li key={a.id} className="flex items-center gap-2 text-2xs">
             {r.sequential && <span className="w-3 text-subtle tabular">{a.order + 1}</span>}
             <Avatar name={a.userName ?? a.groupName ?? "?"} size={16} />
-            <span className="min-w-0 flex-1 truncate">{a.userName ?? `${a.groupName} (group)`}</span>
+            <span className="min-w-0 flex-1 truncate">
+              {a.userName ?? `${a.groupName} (group)`}
+              {a.stepName && <span className="ml-1 text-subtle" title="Mandatory approval step — one approval from its people is required">· {a.stepName}</span>}
+            </span>
             <StatusBadge status={a.decision} />
           </li>
         ))}

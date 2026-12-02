@@ -11,7 +11,7 @@ import { Toaster } from "sonner";
 import { LogoMark } from "@/components/brand/Logo";
 import { signOutAction } from "@/app/actions/auth";
 
-export type ShellUser = { name: string; email: string; roles: string[]; library?: boolean; isAdmin: boolean; workspace: string; workspaces: { id: string; name: string }[]; workspaceId: string; /** the MCP server is on: "Connect AI" */ mcp?: boolean };
+export type ShellUser = { name: string; email: string; roles: string[]; library?: boolean; isAdmin: boolean; workspace: string; workspaces: { id: string; name: string }[]; workspaceId: string; /** the MCP server is on and the role allows it: "Connect AI" */ mcp?: boolean; /** may read the audit log */ audit?: boolean };
 
 export function AppShell({ user, children, inboxCount }: { user: ShellUser; children: React.ReactNode; inboxCount: number }) {
   const path = usePathname();
@@ -21,7 +21,9 @@ export function AppShell({ user, children, inboxCount }: { user: ShellUser; chil
     { href: "/reviews", label: "My reviews", icon: <Inbox />, badge: inboxCount },
     { href: "/search", label: "Search", icon: <Search /> },
     ...(user.mcp ? [{ href: "/connect", label: "Connect AI", icon: <Bot /> }] : []),
-    ...(user.isAdmin ? [{ href: "/admin", label: "Administration", icon: <Settings /> }, { href: "/admin/audit", label: "Audit log", icon: <ScrollText /> }, { href: "/admin/verify", label: "Verify a PDF", icon: <FileSearch /> }] : []),
+    ...(user.isAdmin ? [{ href: "/admin", label: "Administration", icon: <Settings /> }] : []),
+    ...(user.isAdmin || user.audit ? [{ href: "/admin/audit", label: "Audit log", icon: <ScrollText /> }] : []),
+    ...(user.isAdmin ? [{ href: "/admin/verify", label: "Verify a PDF", icon: <FileSearch /> }] : []),
   ];
   return (
     <TooltipProvider delayDuration={350}>

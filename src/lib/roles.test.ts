@@ -57,3 +57,41 @@ describe("custom roles", () => {
     expect(allow2(["custom:clx123abc"], "project.view")).toBe(false);
   });
 });
+
+import { ROLE_ACTIONS, ALL_ACTIONS, cleanRoleActions } from "./roles";
+
+describe("granular permissions", () => {
+  it("only the Admin role deletes projects, reads the audit log or administers", () => {
+    for (const r of ["OWNER", "DESIGNER", "APPROVER", "VIEWER", "GUEST"] as const) {
+      expect(rolesAllow([r], "project.delete")).toBe(false);
+      expect(rolesAllow([r], "workspace.admin")).toBe(false);
+      expect(rolesAllow([r], "audit.view")).toBe(false);
+    }
+    expect(ROLE_ACTIONS.ADMIN).toEqual(ALL_ACTIONS);
+  });
+  it("owners restrict and archive; designers do not", () => {
+    expect(rolesAllow(["OWNER"], "project.share")).toBe(true);
+    expect(rolesAllow(["OWNER"], "project.archive")).toBe(true);
+    expect(rolesAllow(["DESIGNER"], "project.share")).toBe(false);
+    expect(rolesAllow(["DESIGNER"], "project.archive")).toBe(false);
+  });
+  it("AI assistants follow the role: everyone reads, editors edit, guests neither", () => {
+    expect(rolesAllow(["VIEWER"], "mcp.use")).toBe(true);
+    expect(rolesAllow(["VIEWER"], "mcp.edit")).toBe(false);
+    expect(rolesAllow(["DESIGNER"], "mcp.edit")).toBe(true);
+    expect(rolesAllow(["GUEST"], "mcp.use")).toBe(false);
+  });
+  it("custom roles for members may hold anything but administration; partner roles stay limited", () => {
+    setCustomRoleActions([
+      { id: "clxinternal1", audience: "INTERNAL", actions: "project.view,project.delete,audit.view,workspace.admin" },
+      { id: "clxexternal1", audience: "EXTERNAL", actions: "project.view,project.delete,mcp.use" },
+    ]);
+    expect(rolesAllow(["custom:clxinternal1"], "project.delete")).toBe(true);
+    expect(rolesAllow(["custom:clxinternal1"], "audit.view")).toBe(true);
+    expect(rolesAllow(["custom:clxinternal1"], "workspace.admin")).toBe(false);
+    expect(rolesAllow(["custom:clxexternal1"], "project.delete")).toBe(false);
+    expect(rolesAllow(["custom:clxexternal1"], "mcp.use")).toBe(true);
+    expect(cleanRoleActions(["project.view", "workspace.admin", "nonsense"], "INTERNAL")).toEqual(["project.view"]);
+    setCustomRoleActions([]);
+  });
+});

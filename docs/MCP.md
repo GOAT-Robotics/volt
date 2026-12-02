@@ -38,7 +38,10 @@ MCP client must reach that address.
 ## Who can do what
 
 An assistant works **as the token's owner**, in the token's workspace: the same workspace roles and
-project memberships, checked by the same code as the web app (`loadProject`, `loadVersion`). On top:
+project visibility, checked by the same code as the web app (`loadProject`, `loadVersion`). The role's
+*Connect AI (read)* permission (`mcp.use`, every built-in role except Guest) is needed for any token;
+*Connect AI (edit)* (`mcp.edit`: Owner, Designer, Admin) for a read, comment & edit token. Both are
+checked on every request: an edit token whose owner lost `mcp.edit` works read-only. On top:
 
 | | Read & check token | Read, comment & edit token |
 |---|---|---|
