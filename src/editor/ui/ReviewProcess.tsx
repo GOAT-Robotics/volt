@@ -4,6 +4,7 @@ import { useEditor } from "../store";
 import { api } from "@/lib/fetcher";
 import { refreshFlow } from "./flow";
 import { WorkflowCard } from "./WorkflowCard";
+import { ChecklistCard } from "./Checklist";
 import { AiReviewBox, ReviewBox, VersionChanges, type ReviewInfo } from "./ReviewPanel";
 
 /**
@@ -44,6 +45,7 @@ export function ReviewProcessPanel() {
     <div className="flex flex-col">
       <WorkflowCard />
       {review?.review && <ReviewBox info={review} reload={load} />}
+      <ChecklistCard />
       <VersionChanges versionId={v.versionId} />
       <AiReviewBox versionId={v.versionId} onDone={load} />
     </div>

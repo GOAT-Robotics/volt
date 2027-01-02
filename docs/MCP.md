@@ -76,21 +76,22 @@ checked on every request: an edit token whose owner lost `mcp.edit` works read-o
 
 ## Tools
 
-79 tools, grouped like the editor. Read tools carry `readOnlyHint`; everything that changes a drawing
+84 tools, grouped like the editor. Read tools carry `readOnlyHint`; everything that changes a drawing
 needs an edit token and a working version.
 
 | Area | Read | Change |
 |---|---|---|
 | Projects & reading | `list_projects`, `get_project`, `get_drawing` (start here), `list_components`, `get_component` (all parts, mates, arrow links, block, library source, what every pin connects to), `list_wires`, `get_netlist`, `render_page` (PNG) | — |
-| Review | `check_drawing`, `list_comments` | `add_comment`, `reply_to_comment`, `set_comment_status` |
+| Review | `check_drawing` (findings with their codes `f:…`, accepted findings, release checklist), `list_comments` | `accept_finding` (with the reason the user gives; or take it back), `add_comment`, `reply_to_comment`, `set_comment_status` |
 | Components | — | `place_component` (rotation, mirrored, scale), `move_component`, `arrange_components` (rotate, mirror, resize, lock, hide, align, distribute), `style_components` (pin numbers / names, info lines and placement, reference direction, symbol colour, outline box, text styles, reset, project default), `rename_component`, `set_component_data` (incl. BOM quantity / unit / inclusion, custom fields; `items` = many components in one call), `set_no_connect` (pins left open on purpose — KiCad's ✕: listed pins or every free pin of components, or clear), `move_labels` (reference, description lines, an off-page arrow's cross-reference, a connector's counterpart label: to a side, by dx / dy, or reset — one component, a list, or every arrow on a sheet), `renumber_components`, `mate_connectors` (plug ↔ socket), `link_offpage_arrows`, `replace_symbol`, `set_symbol_pins` (number, name, pin class, volts), `copy_components`, `delete_component` |
 | Wires & cables | `list_cables` | `connect_pins`, `draw_wire` (pins, T onto a wire, junction, free point, via points), `route_wire` (path, re-route, reconnect an end), `set_wire` (number, potential, use, supply, colour, section, cable / core, end markers, label position, bus, line style; apply to the net = the whole conductor, through terminals, off-page arrows and connectors on every sheet), `straighten_wires` (line components up with what they connect to, fix sizes that put pins off the grid, draw straight; `preview` = picture only), `number_wires`, `convert_lines_to_wires`, `set_cable`, `move_cable_tag` (slide the mark along the wires, tag to a side or by dx / dy, reset), `delete_wires` |
 | Terminals | `get_terminal_strips` | `edit_terminal_strip` (create, rename, order, renumber, types, levels, bridges, part numbers, spares, move between strips, delete), `place_terminals` |
 | Pages & annotations | `list_page_items` | `add_page` (drawing, cover, contents, terminal diagrams, copy), `update_page` (name, position, type, border, title block, terminal diagram, archive), `delete_page`, `set_cover_sheet`, `add_text`, `add_shape` (boxes with text — text box, rounded, ellipse, diamond, hexagon, triangle, parallelogram, cylinder, document — lines, arrows straight, bent or from one box to another, polygons, pictures), `update_item` (incl. a shape's text and its style, outline, corner radius, arrows), `delete_items`, `edit_title_block_template` |
 | Project settings | `get_settings` | `update_settings` (properties, revisions, numbering rules, wire numbering and supplies, wiring display, styles), `update_project` (name, number, description, tags) |
 | Library & blocks | `search_library` (symbols, blocks; scope: mine, shared, org, pending = awaiting approval, deprecated), `get_library_component` (picture, status, pins, checks, changes since the approved revision, revisions, where used, documents) | `create_component`, `save_symbol_to_library` (one symbol, or several merged), `update_from_library`, `place_block`, `create_block`, `manage_block` (update, detach, linked / derived), `update_library_component` (name, category, prefix, data, tags, pin numbers / names, restore a revision), `library_workflow` (submit, approve, reject, withdraw, deprecate, undeprecate — one or many), `share_library_component`, `duplicate_library_component`, `delete_library_component`, `manage_library_documents` (datasheet links) |
-| History & workflow | `list_history`, `compare_versions` (with a version, a commit `#12`, or the uncommitted changes) | `undo`, `commit_changes`, `restore_commit`, `start_new_version`, `submit_for_review`, `recall_from_review` |
-| Reports & files | `get_report` (BOM, wire list, terminal plan, cable list), `export_file` | — |
+| Parts list | `search_parts` (the list, where a part is used, `to_add` = part numbers in drawings that are not listed) | `save_part` (add, change, approve with an approver's token), `match_parts` (write components the agreed way) |
+| History & workflow | `list_history`, `compare_versions` (with a version, a commit `#12`, or the uncommitted changes) | `undo`, `commit_changes`, `restore_commit`, `merge_changes` (main line → variant or back: lists the changes; conflicts are taken only by code), `start_new_version`, `submit_for_review`, `recall_from_review` |
+| Reports & files | `get_report` (BOM, wire list, terminal plan, cable list; harness wires, cut list, connector tables, terminations; loads and voltage drop), `export_file` (also the harness pack as Excel or PDF) | — |
 
 `create_component` draws a new library symbol from shapes and pins (the same small drawing
 language as Library → New element → *Describe or sketch (AI)*, `src/lib/library/ai-symbol.ts`),
@@ -135,6 +136,17 @@ that can be straight is drawn straight — unless the line would cross a symbol 
 wire — and doubled-back stubs are dropped; `reroute: true` also gives the rest the route with the
 fewest bends that crosses no symbol and no more wires than now. Without `components` nothing moves.
 The answer says what moved, what stayed and why, and which wires still bend.
+
+### Findings, parts and merges
+
+- `accept_finding` records a decision of the user: assistants pass on the reason they were given and do
+  not make one up. Accepted findings belong to the project (table `AcceptedFinding`), not to the drawing.
+- `save_part` takes facts from the user, a datasheet or the drawings. When drawings name different
+  manufacturers for one number, the assistant asks.
+- `merge_changes` without `take` only lists. `take: "safe"` takes what only the source changed;
+  conflicts need their codes, after the user decided.
+- Wire lengths go in with `set_wire length`, load currents and wire ends with `set_component_data`
+  (`load_current`, `output_current`, `termination`).
 
 ### Undo
 

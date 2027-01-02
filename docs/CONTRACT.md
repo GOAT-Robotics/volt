@@ -53,6 +53,23 @@ Prisma 6 + SQLite (`prisma/schema.prisma`), Auth.js v5 (Entra ID + dev credentia
 | POST `/api/versions/{id}/export-log` | `{ format, pages, markup }` | `{ ok }` (audit `project.export`) |
 | GET `/api/style-templates/default` | | `{ id, name, version, styles }` |
 | GET `/api/notifications` / POST `{ ids? , all? }` | | `{ items, unread }` / `{ ok }` |
+| GET `/api/versions/{id}/findings` | | `{ accepted: AcceptedFinding[], canAccept }` (accepted check findings of the project, `core/findings`) |
+| POST `/api/versions/{id}/findings` | `{ keys?: string[], commentIds?: string[], reason }` | `{ accepted, closed }` — keys are looked up in the checks of the saved drawing |
+| DELETE `/api/findings/{id}` | | `{ ok }` (the finding is reported again) |
+| GET `/api/versions/{id}/checklist` | | `Checklist` (`core/checklist`) of the saved drawing |
+| GET `/api/versions/{id}/merge` | | `{ sources, history }`; with `?from={versionId}` `{ bases, theirs, skipped, from, base }` for `core/merge` |
+| POST `/api/versions/{id}/merge` | `{ fromVersionId, fromHash, applied, skipped }` | `{ ok }` — records a merge the editor applied |
+| GET `/api/parts` / POST `PartBody` | | `{ parts, canEdit, canApprove }` / `{ part }` (`src/lib/parts.ts`; empty list for external people) |
+| PATCH / DELETE `/api/parts/{id}` | any fields of `PartBody` | `{ part }` / `{ ok }` |
+| GET `/api/parts/{id}/usage`, `/api/parts/suggest` | | `{ usage }` / `{ groups, projects, listed }` (part numbers in drawings that are not listed) |
+
+## GOAT ERP (docs/ERP.md)
+| Method & path | Request | Response |
+|---|---|---|
+| GET `/api/erp/versions` | `Authorization: Bearer $VOLT_ERP_KEY` | `{ versions: {...}[], restricted }`: released versions and those released before |
+| GET `/api/erp/versions/{id}` | | one released version with `rows`, the bill of materials with a stable `key` per line |
+| PUT `/api/erp/versions/{id}` | `{ product }` | `{ ok }`: the product that uses it, in the audit log |
+| PUT `/api/erp/parts` | `{ run, last, web, parts[] }`, at most 2,000 parts | `{ taken, parts }`: stock and orders, shown under *ERP stock* |
 
 ## MCP server (docs/MCP.md)
 | Method & path | Request | Response |

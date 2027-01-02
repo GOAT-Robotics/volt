@@ -28,15 +28,21 @@ import { svgToPng } from "../og/raster";
 import { approxMeasure, pageToSvg } from "@/core/render/svg";
 import { parseElmt } from "@/core/qet";
 import { statusLabel } from "../voltfile/types";
-import { checksText, componentText, componentsText, findComponent, findComponents, findPage, findWires, netlistText, overviewText, positionOf, sheetNo, sheets, short, wiresText, withLinkedParts, AddressError } from "./doc";
+import { checksText, findingCode, componentText, componentsText, findComponent, findComponents, findPage, findWires, netlistText, overviewText, positionOf, sheetNo, sheets, short, wiresText, withLinkedParts, AddressError } from "./doc";
 import { applyReferences, connectPins, deleteComponent, deleteWires, EditError, moveComponent, numberWires, placeComponent, planReferences, refChangesText, renameComponent, setComponentData, setComponentDataMany, setWires, type InfoField } from "./edits";
 import { parseArgs } from "./args";
-import { assertCanEdit, component, editDrawing, guard, page, readVersion, resolveVersion, findProject, symbolFor, text, tool, ToolError, via, vName, version, WORKING, type Content, type Env, type Tool, type ToolResult } from "./kit";
+import { assertCanEdit, component, editDrawing, guard, page, plural, readVersion, resolveVersion, findProject, symbolFor, text, tool, ToolError, via, vName, version, WORKING, type Content, type Env, type Tool, type ToolResult } from "./kit";
+import { acceptedFindings, acceptFindings, withdrawFinding } from "../findings";
+import { runChecks } from "@/core/findings";
+import { releaseChecklist } from "@/core/checklist";
+import { checklistText } from "../checklist";
+import { partsIndex } from "../parts";
 import { DRAWING_TOOLS } from "./tools-drawing";
 import { SHEET_TOOLS } from "./tools-sheets";
 import { PROJECT_TOOLS } from "./tools-project";
 import { WORKFLOW_TOOLS } from "./tools-workflow";
 import { LIBRARY_TOOLS } from "./tools-library";
+import { BUILD_TOOLS } from "./tools-build";
 
 export type { Env, Tool, ToolResult };
 export { ToolError };
@@ -59,6 +65,9 @@ const DATA_FIELDS = {
   quantity: z.string().max(40).optional().describe("Bill of materials quantity (default 1)"),
   unit: z.string().max(40).optional().describe("Bill of materials unit, e.g. pcs, m"),
   designation: z.string().max(200).optional(),
+  load_current: z.string().max(80).optional().describe('Current it draws from its supply, for the load and voltage-drop check: "3.5 A", "500 mA" or "84 W". Only values from a datasheet or the user — never a guess'),
+  output_current: z.string().max(80).optional().describe('A converter\'s output rating when its rating text does not say it, e.g. "12.5 A"'),
+  termination: z.string().max(200).optional().describe('What its wire ends get in the harness pack, e.g. a crimp contact part number or "Ring lug M6" (default: contact at connectors, ferrule elsewhere)'),
   in_bom: z.boolean().optional().describe("false = leave out of the bill of materials"),
   other: z.record(z.string().max(60), z.string().max(500)).optional().describe("Other element information fields by name (custom properties)"),
   all_parts: z.boolean().optional(),
@@ -205,14 +214,47 @@ const CORE_TOOLS: Tool[] = [
   tool({
     name: "check_drawing",
     title: "Run rule checks",
-    description: "Volt's electrical rule check and drawing validation: short circuits between potentials, PE and polarity, open folio reports, dead ends, duplicate references and wire numbers, conductor sizes against protection, safety items. Same checks as the Volt AI Reviewer.",
+    description: "Volt's electrical rule check and drawing validation: short circuits between potentials, PE and polarity, open folio reports, dead ends, duplicate references and wire numbers, conductor sizes against protection, safety items, and — once components have a load current — fuse and converter loads, wire loads and voltage drop. Same checks as the Volt AI Reviewer. Then what the release checklist still misses. The code at the end of a line (f:…) is what accept_finding takes.",
     access: "read",
     area: "Review",
     annotations: { readOnlyHint: true },
     input: z.object({ version }),
     run: async ({ version: v }, env) => {
       const { a, doc } = await readVersion(env, v);
-      return `${vName(a)}\n${checksText(doc).text}`;
+      const [accepted, parts] = await Promise.all([acceptedFindings(a.project.id), partsIndex(a.project.workspaceId)]);
+      const open = checklistText(releaseChecklist(doc, env.ctx.settings.releaseChecks, { accepted, parts }));
+      return `${vName(a)}\n${checksText(doc, accepted, parts).text}${open.length ? `\n\nRelease checklist (MISSING stops submitting for review):\n${open.join("\n")}` : "\n\nRelease checklist: complete"}`;
+    },
+  }),
+  tool({
+    name: "accept_finding",
+    title: "Accept a finding as intended",
+    description: "Record that findings of check_drawing are intended, with the reason. They are then left out of the checks and of the AI reviewer's comments, for this version and every later version and variant of the project, until the wiring they are about changes. Approvers see the list and the reasons. Only accept what the user has explicitly said is intended — never to make a check pass. withdraw: report them again.",
+    access: "edit",
+    area: "Review",
+    input: z.object({
+      version,
+      findings: z.array(z.string()).min(1).max(100).describe('Codes at the end of each check_drawing line, e.g. "f:9k2m4x1"'),
+      reason: z.string().min(3).max(2000).optional().describe("Why it is intended, in the user's words (required unless withdraw)"),
+      withdraw: z.boolean().optional(),
+    }),
+    run: async ({ version: v, findings, reason, withdraw }, env) => {
+      assertCanEdit(env, "accept findings");
+      const { a, doc } = await readVersion(env, v);
+      const codes = findings.map((f) => (f.trim().startsWith("f:") ? f.trim() : `f:${f.trim()}`));
+      const have = await acceptedFindings(a.project.id);
+      if (withdraw) {
+        const rows = have.filter((x) => codes.includes(findingCode(x.key)));
+        if (!rows.length) throw new ToolError("None of these findings is accepted — see the end of check_drawing");
+        for (const r of rows) await withdrawFinding(env.ctx, r.id, { via: via(env) });
+        return `Withdrew ${plural(rows.length, "accepted finding")}: ${rows.map((r) => r.message).join("; ")}`;
+      }
+      if (!reason?.trim()) throw new ToolError("Give the reason: approvers read why it is intended");
+      const by = new Map(runChecks(doc, { parts: await partsIndex(a.project.workspaceId) }).map((f) => [findingCode(f.key), f]));
+      const missing = codes.filter((c) => !by.has(c));
+      if (missing.length) throw new ToolError(`Not in the current checks: ${missing.join(", ")} — run check_drawing again`);
+      const r = await acceptFindings(env.ctx, a.version.id, { keys: codes.map((c) => by.get(c)!.key), reason }, { via: via(env) });
+      return `Accepted ${plural(r.accepted, "finding")} as intended (${reason}): ${codes.map((c) => by.get(c)!.message).join("; ")}${r.closed ? `. Closed ${plural(r.closed, "AI reviewer comment")} about ${r.closed === 1 ? "it" : "them"}.` : ""}`;
     },
   }),
   tool({
@@ -600,6 +642,7 @@ Drawing rules (IEC 60617 style, like Volt's library): x to the right, y DOWN; th
       supply: z.string().max(40).optional().describe("Supply / wire class: its letter (A, B …), id or name; PE; \"\" = detect"),
       colour: z.string().max(40).optional(),
       section: z.string().max(40).optional(),
+      length: z.string().max(40).optional().describe('Length to cut, e.g. "850 mm" or "1.2 m" (harness pack, voltage drop). A wire drawn over several sheets has one length'),
       cable: z.string().max(40).optional(),
       core: z.string().max(40).optional(),
       start_marker: z.string().max(80).optional().describe("Name written at the start of the wire (\"\" = automatic)"),
@@ -624,6 +667,7 @@ Drawing rules (IEC 60617 style, like Volt's library): x to the right, y DOWN; th
               supply: x.supply,
               colour: x.colour,
               section: x.section,
+              length: x.length,
               cable: x.cable,
               core: x.core,
               endStart: x.start_marker,
@@ -764,7 +808,7 @@ Drawing rules (IEC 60617 style, like Volt's library): x to the right, y DOWN; th
   }),
 ];
 
-export const TOOLS: Tool[] = [...CORE_TOOLS, ...DRAWING_TOOLS, ...SHEET_TOOLS, ...PROJECT_TOOLS, ...LIBRARY_TOOLS, ...WORKFLOW_TOOLS];
+export const TOOLS: Tool[] = [...CORE_TOOLS, ...DRAWING_TOOLS, ...SHEET_TOOLS, ...PROJECT_TOOLS, ...LIBRARY_TOOLS, ...BUILD_TOOLS, ...WORKFLOW_TOOLS];
 export const TOOL_BY_NAME = new Map(TOOLS.map((t) => [t.name, t]));
 
 /** run a tool: permission by access level, errors the assistant can act on become tool results */

@@ -20,8 +20,10 @@ import { parseSettings } from "../settings";
 import { editorLink } from "../workflow";
 import { parseDoc } from "../versioning";
 import { aiEnabled, chatJson } from "./openai";
-import { checkElectrical, netlistText, type ErcFinding, type NetlistKeys } from "@/core/erc";
-import { validateDoc, type Issue } from "@/core/validate";
+import { netlistText, type NetlistKeys } from "@/core/erc";
+import { LAYOUT_CODES, runChecks, splitAccepted, type Finding } from "@/core/findings";
+import { acceptedFindings } from "../findings";
+import { partsIndex } from "../parts";
 import type { Doc } from "@/core/model";
 
 export const BOT_EMAIL = "ai-reviewer@volt.invalid";
@@ -132,7 +134,7 @@ Rules:
 /* Run                                                                  */
 /* ------------------------------------------------------------------ */
 
-type Posted = { level: "error" | "warning" | "suggestion" | "info"; category: string; title: string; detail: string; suggestion: string; standard?: string; source: "rule" | "ai"; pageId: string | null; anchor: { type: "element" | "wire"; id: string; x: number; y: number } | null };
+type Posted = { level: "error" | "warning" | "suggestion" | "info"; category: string; title: string; detail: string; suggestion: string; standard?: string; source: "rule" | "ai"; /** the check finding it reports, so it can be accepted from the comment */ finding?: Pick<Finding, "key" | "code" | "level" | "message">; pageId: string | null; anchor: { type: "element" | "wire"; id: string; x: number; y: number } | null };
 
 const LEVEL_WORD: Record<Posted["level"], string> = { error: "Error", warning: "Warning", suggestion: "Suggestion", info: "Note" };
 const CAT_WORD: Record<string, string> = {
@@ -142,6 +144,7 @@ const CAT_WORD: Record<string, string> = {
   wiring: "Wiring",
   safety: "Safety",
   section: "Wire size",
+  load: "Load",
   protection: "Protection",
   documentation: "Documentation",
   other: "General",
@@ -179,24 +182,22 @@ function anchorFor(doc: Doc, keys: NetlistKeys, f: { elements: string[]; wires: 
   return null;
 }
 
-function fromIssue(doc: Doc, i: Issue): Posted {
-  let anchor: Posted["anchor"] = null;
-  let pageId = i.pageId ?? null;
-  for (const id of i.ids) {
-    for (const p of doc.pages) {
-      const e = p.elements.find((x) => x.id === id);
-      if (e) ((anchor = { type: "element", id, x: e.x, y: e.y }), (pageId = p.id));
-      const w = !e ? p.wires.find((x) => x.id === id) : undefined;
-      if (w?.pts.length) ((anchor = { type: "wire", id, x: w.pts[0].x, y: w.pts[0].y }), (pageId = p.id));
+function fromFinding(doc: Doc, f: Finding): Posted {
+  let anchor: Posted["anchor"] = f.anchor ?? null;
+  let pageId = f.pageId ?? null;
+  if (!anchor)
+    for (const id of f.ids) {
+      for (const p of doc.pages) {
+        const e = p.elements.find((x) => x.id === id);
+        if (e) ((anchor = { type: "element", id, x: e.x, y: e.y }), (pageId = p.id));
+        const w = !e ? p.wires.find((x) => x.id === id) : undefined;
+        if (w?.pts.length) ((anchor = { type: "wire", id, x: w.pts[0].x, y: w.pts[0].y }), (pageId = p.id));
+        if (anchor) break;
+      }
       if (anchor) break;
     }
-    if (anchor) break;
-  }
-  return { level: i.level, category: "validation", title: i.message, detail: "", suggestion: "", source: "rule", pageId, anchor };
-}
-
-function fromErc(f: ErcFinding): Posted {
-  return { level: f.level, category: f.category, title: f.message, detail: "", suggestion: f.suggestion, source: "rule", pageId: f.pageId ?? null, anchor: f.anchor ?? null };
+  const { key, code, level, message } = f;
+  return { level: f.level, category: f.category === "drawing" ? "validation" : f.category, title: f.message, detail: "", suggestion: f.suggestion, source: "rule", pageId, anchor, finding: { key, code, level, message } };
 }
 
 /** Group repeated rule findings of one kind beyond `max` into one comment. */
@@ -233,18 +234,16 @@ export async function runAiReview(versionId: string, opts: { trigger: "submit" |
     const doc = parseDoc(v.doc);
     const bot = await botUser();
 
-    // 1. rules
-    const erc = checkElectrical(doc);
-    const validation = validateDoc(doc).filter((i) => !["label.overlap", "lib.outdated", "page.duplicate"].includes(i.code));
+    // 1. rules — without what the team has accepted as intended
+    const accepted = await acceptedFindings(project.id);
+    const checked = splitAccepted(runChecks(doc, { skip: LAYOUT_CODES, parts: await partsIndex(project.workspaceId) }), accepted);
+    const erc = checked.open.filter((f) => f.category !== "drawing"), validation = checked.open.filter((f) => f.category === "drawing");
     const min = LEVEL_RANK[cfg.minLevel];
     const ercPost = capByCode(erc.filter((f) => LEVEL_RANK[f.level] <= min), 8);
     const valPost = capByCode(validation.filter((i) => LEVEL_RANK[i.level] <= min), 6);
-    const posts: Posted[] = [...ercPost.keep.map(fromErc), ...valPost.keep.map((i) => fromIssue(doc, i))];
-    for (const [, more] of [...ercPost.extra, ...valPost.extra]) {
-      const first = more[0] as ErcFinding & Issue;
-      const p = "category" in first ? fromErc(first as ErcFinding) : fromIssue(doc, first as Issue);
-      posts.push({ ...p, anchor: null, title: `${more.length} more of this kind: ${p.title}`, detail: more.slice(1, 12).map((m) => `• ${(m as { message: string }).message}`).join("\n") });
-    }
+    const posts: Posted[] = [...ercPost.keep, ...valPost.keep].map((f) => fromFinding(doc, f));
+    for (const [, more] of [...ercPost.extra, ...valPost.extra])
+      posts.push({ ...fromFinding(doc, more[0]), finding: undefined, anchor: null, title: `${more.length} more of this kind: ${more[0].message}`, detail: more.slice(1, 12).map((m) => `• ${m.message}`).join("\n") });
 
     // 2. model
     let summary = "";
@@ -259,13 +258,15 @@ export async function runAiReview(versionId: string, opts: { trigger: "submit" |
         .slice(0, 150)
         .map((f) => `- [${f.level}] ${f.message}`)
         .join("\n");
-      const user = `RULE CHECK RESULT (already posted, ${erc.length + validation.length} findings):\n${ruleText || "- none"}\n\nREVISION: ${project.name} v${v.label} — ${v.summary || "no summary"}${v.description ? `\n${v.description}` : ""}\n\n${nl.text}`;
+      const acceptedText = accepted.length ? `ACCEPTED BY THE TEAM AS INTENDED (do not report these again unless the netlist contradicts the reason given):\n${accepted.slice(0, 100).map((x) => `- ${x.message} — reason: ${x.reason}`).join("\n")}\n\n` : "";
+      const user = `RULE CHECK RESULT (already posted, ${erc.length + validation.length} findings):\n${ruleText || "- none"}\n\n${acceptedText}REVISION: ${project.name} v${v.label} — ${v.summary || "no summary"}${v.description ? `\n${v.description}` : ""}\n\n${nl.text}`;
       try {
         const r = await chatJson<AiAnswer>({ system: systemPrompt(cfg.instructions, (doc.wiring?.standard ?? "iec").toUpperCase()), user, schemaName: "schematic_review", schema: SCHEMA, maxTokens: 16_000 });
         model = r.model;
         summary = r.data.summary?.trim() ?? "";
         for (const f of (r.data.findings ?? []).slice(0, 40)) {
           const at = anchorFor(doc, nl.keys, f);
+          if (accepted.some((x) => x.code.startsWith("ai.") && x.message.toLowerCase() === f.title.trim().toLowerCase())) continue;
           const pageFromKey = f.page ? [...nl.keys.pages].find(([, k]) => k.toUpperCase() === f.page.trim().toUpperCase())?.[0] ?? null : null;
           posts.push({
             level: f.severity,
@@ -275,6 +276,8 @@ export async function runAiReview(versionId: string, opts: { trigger: "submit" |
             suggestion: f.suggestion.trim(),
             standard: f.standard.trim(),
             source: "ai",
+            // accepted from the comment, it is given to the model as decided (it words findings differently each time)
+            finding: { key: `ai.${f.category}|${at?.anchor?.id ?? ""}|${f.title.trim().toLowerCase()}`.slice(0, 2000), code: `ai.${f.category}`, level: f.severity === "suggestion" ? "info" : f.severity, message: f.title.trim() },
             pageId: at?.pageId ?? pageFromKey,
             anchor: at?.anchor ?? null,
           });
@@ -291,6 +294,8 @@ export async function runAiReview(versionId: string, opts: { trigger: "submit" |
     const notesOnly = erc.filter((f) => LEVEL_RANK[f.level] > min);
     if (notesOnly.length) summary += `\n\nNot posted as comments (${cfg.minLevel === "error" ? "warnings and notes" : "notes"}): ${notesOnly.slice(0, 8).map((f) => f.message).join("; ")}${notesOnly.length > 8 ? ` … and ${notesOnly.length - 8} more` : ""}.`;
 
+    if (checked.accepted.length) summary += `\n\nAccepted by the team as intended, not posted again (${checked.accepted.length}): ${checked.accepted.slice(0, 8).map((f) => `${f.message} (${accepted.find((x) => x.key === f.key)?.reason ?? ""})`).join("; ")}${checked.accepted.length > 8 ? ` … and ${checked.accepted.length - 8} more` : ""}.`;
+
     // 3. post: earlier open bot threads are superseded by this run
     const firstPage = [...doc.pages].filter((p) => !p.archived).sort((a, b) => a.order - b.order).find((p) => p.kind !== "cover" && p.kind !== "contents") ?? doc.pages[0];
     const now = new Date();
@@ -300,7 +305,7 @@ export async function runAiReview(versionId: string, opts: { trigger: "submit" |
       ...old.map((c) => () => db.comment.update({ where: { id: c.id }, data: { status: "RESOLVED" } })),
       ...old.map((c) => () => db.comment.create({ data: { projectId: project.id, versionId, pageId: c.pageId, parentId: c.id, body: `Superseded by the AI review of ${now.toISOString().slice(0, 16).replace("T", " ")} UTC — open findings were posted again if they still apply.`, authorId: bot.id } })),
       ...posts.map((p) => () =>
-        db.comment.create({ data: { projectId: project.id, versionId, pageId: p.pageId ?? firstPage?.id ?? null, anchor: p.anchor ? JSON.stringify(p.anchor) : null, body: commentBody(p).slice(0, 10_000), authorId: bot.id } }),
+        db.comment.create({ data: { projectId: project.id, versionId, pageId: p.pageId ?? firstPage?.id ?? null, anchor: p.anchor ? JSON.stringify(p.anchor) : null, body: commentBody(p).slice(0, 10_000), finding: p.finding ? JSON.stringify(p.finding) : null, authorId: bot.id } }),
       ),
     ];
     // short write transactions (others keep working meanwhile), retried if the database stays busy

@@ -71,4 +71,51 @@ describe("bill of materials", () => {
     expect(Object.keys(files)).toContain("xl/worksheets/sheet1.xml");
     expect(strFromU8(files["xl/worksheets/sheet1.xml"])).toContain("40.52.9.024");
   });
+
+  it("does not count a drawn terminal again as a spare, and keeps the strip's part number", () => {
+    const d = newDoc("T");
+    d.defs.t = def("t", { names: { en: "Terminal, feed-through" }, linkType: "terminal", pins: [{ id: "1", x: 0, y: 0, orient: "n" }, { id: "2", x: 0, y: 9, orient: "s" }] as never });
+    d.pages[0].elements.push(el("t", { label: "X1:1" }), el("t", { label: "X1:2" }));
+    // both rows still carry the flag they were created with; only 3 is not drawn
+    d.terminalStrips = [{ id: "s", tag: "X1", sep: ":", partNumber: "PT 16 N", rows: ["1", "2", "3"].map((num) => ({ num, spare: true })) }];
+    const bom = buildBom(d);
+    expect(bom.rows).toHaveLength(1);
+    expect(bom.rows[0]).toMatchObject({ qty: 3, partNumber: "PT 16 N", refs: ["X1:1", "X1:2", "X1:3"] });
+    // a page selection counts what is drawn there, without the spares
+    d.pages.push({ ...d.pages[0], id: "p2", order: 1, elements: [] });
+    expect(buildBom(d, { pages: [d.pages[0]] }).rows[0].qty).toBe(2);
+  });
+
+  it("an off-page arrow named like a terminal does not make the terminal drawn", () => {
+    const d = newDoc("T");
+    d.defs.a = def("a", { linkType: "next_report" });
+    d.pages[0].elements.push(el("a", { label: "X1:1" }));
+    d.terminalStrips = [{ id: "s", tag: "X1", sep: ":", rows: [{ num: "1", spare: true }] }];
+    expect(buildBom(d).rows.map((r) => [r.qty, r.name])).toEqual([[1, "Terminal, feed-through (spare)"]]);
+  });
+
+  it("a connector drawn pin by pin is one part", () => {
+    const d = newDoc("T");
+    d.defs.c = def("c", { name: "Connector pin 1-pole", names: { en: "Connector pin 1-pole" }, category: "Connectors and plugs/Plug and socket", linkType: "terminal" });
+    d.pages[0].elements.push(...["1", "2", "3"].map((k) => el("c", { label: `C3:${k}` })), el("c", { label: "C6:1" }));
+    d.terminalStrips = [
+      { id: "a", tag: "C3", sep: ":", partNumber: "GX20 14 pin W2W", rows: Array.from({ length: 14 }, (_, i) => ({ num: String(i + 1), spare: true })) },
+      { id: "b", tag: "C6", sep: ":", rows: [{ num: "1" }] },
+    ];
+    // poles without a saved strip
+    d.pages[0].elements.push(el("c", { label: "GX14-C1:1" }), el("c", { label: "GX14-C1:2" }));
+    const bom = buildBom(d);
+    expect(bom.rows.map((r) => [r.refs.join(), r.qty, r.partNumber, r.name])).toEqual([
+      ["C3", 1, "GX20 14 pin W2W", "Connector, 14 poles"],
+      ["C6", 1, "", "Connector, 1 pole"],
+      ["GX14-C1", 1, "", "Connector, 2 poles"],
+    ]);
+  });
+
+  it("leaves out Not connected marks", () => {
+    const d = newDoc("T");
+    d.defs.nc = def("nc", { name: "Not connected (south)", names: { en: "Not connected (south)" } });
+    d.pages[0].elements.push(el("nc", {}));
+    expect(buildBom(d).rows).toEqual([]);
+  });
 });

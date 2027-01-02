@@ -11,6 +11,7 @@ import { computeNets } from "@/core/topology";
 import type { Doc, Page, Wire, WirePot, WireUse } from "@/core/model";
 import { COLORS, WIRE_POTS, WIRE_USES, assignCores, legacyCircuit, cableDesignation, circuitText, colorLabel, colorOf, makeCores, nextCableTag, sectionChoices, wireInfo, wirePot, wireUse, wiringOf } from "@/core/wiring";
 import { circuitOf, sigSummary } from "@/core/circuit";
+import { normLength, setWireLengths, wireRuns } from "@/core/harness";
 import { uid } from "@/core/ids";
 import { GND_ID, gndLetterOf, wireNumberingOf } from "@/core/wirenumber";
 
@@ -39,6 +40,16 @@ export function ConductorSection({ wires, page, doc, editable }: { wires: Wire[]
   };
   const insulation = same((w) => w.insulation ?? "");
   const section = same((w) => w.section ?? "");
+  const lengths = useMemo(() => {
+    // the length sits on one drawn part of the wire
+    const m = new Map<string, string>();
+    for (const run of wireRuns(doc)) {
+      const l = run.map((x) => x.w.length).find(Boolean);
+      if (l) for (const x of run) m.set(x.w.id, l);
+    }
+    return m;
+  }, [doc]);
+  const length = same((w) => lengths.get(w.id) ?? "");
   const cable = same((w) => w.cable ?? "");
   const single = wires.length === 1 ? wires[0] : null;
   const info = single ? wireInfo(doc, single) : null;
@@ -140,6 +151,23 @@ export function ConductorSection({ wires, page, doc, editable }: { wires: Wire[]
           disabled={!editable}
           onCommit={(v) => upd("Wire cross-section", (w) => (w.section = normSection(v, ws.standard)))}
           aria-label="Cross-section"
+        />
+      </Row>
+      <Row label="Cut length" hint={length !== MIXED && length === "" && cableObj?.length ? `From cable ${cableObj.tag}: ${cableObj.length}` : undefined}>
+        <Commit
+          value={length === MIXED ? "" : length}
+          placeholder={length === MIXED ? "Mixed" : "e.g. 850 mm"}
+          disabled={!editable}
+          onCommit={(v) => {
+            const next = v.trim() ? normLength(v) : undefined;
+            if (v.trim() && !next) {
+              ui.toast(`“${v}” is not a length — write 850 mm or 1.2 m`, { tone: "error" });
+              return false;
+            }
+            // a wire drawn over several sheets has one length
+            s().apply("Wire length", (d) => void setWireLengths(d, new Map(wires.map((w) => [w.id, next]))));
+          }}
+          aria-label="Length to cut"
         />
       </Row>
       <Row label="Cable">

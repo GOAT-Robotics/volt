@@ -1,7 +1,7 @@
 /** Bill-of-materials pages for the PDF export (A4 landscape tables, repeated header, page x / y). */
 import type { PDFDocument, PDFFont, PDFPage } from "pdf-lib";
 import { rgb } from "pdf-lib";
-import { BOM_COLUMNS, CABLE_COLUMNS, bomCell, type Bom } from "../bom";
+import { CABLE_COLUMNS, bomCell, bomColumns, type Bom } from "../bom";
 
 type Fonts = { regular: PDFFont; bold: PDFFont };
 
@@ -60,7 +60,7 @@ export function appendTable(pdf: PDFDocument, fonts: Fonts, heading: string, sub
     pg.drawRectangle({ x: M, y: y - 4, width: W - 2 * M, height: LINE + 5, color: rgb(0.91, 0.93, 0.97) });
     let x = M;
     cols.forEach((c, i) => {
-      pg.drawText(winAnsi(c.label), { x: x + 3, y: y, size: SIZE, font: fonts.bold });
+      pg.drawText(winAnsi(c.label), { x: c.right ? x + widths[i] - 3 - fonts.bold.widthOfTextAtSize(winAnsi(c.label), SIZE) : x + 3, y: y, size: SIZE, font: fonts.bold });
       x += widths[i];
     });
     y -= LINE + 5;
@@ -87,16 +87,17 @@ export function appendTable(pdf: PDFDocument, fonts: Fonts, heading: string, sub
 /** Append the bill of materials (and the cable list) as A4 landscape pages. */
 export function appendBomPages(pdf: PDFDocument, fonts: Fonts, bom: Bom, meta: { title: string; subtitle?: string }) {
   const pages: PDFPage[] = [];
-  const widths: Record<string, number> = { item: 4, qty: 4.5, unit: 4, refs: 16, name: 17, rating: 11, manufacturer: 10, partNumber: 12, supplier: 9, location: 8, sheets: 6 };
-  const right = new Set(["item", "qty"]);
+  const widths: Record<string, number> = { item: 4, qty: 4.5, unit: 4, refs: 16, name: 17, rating: 11, manufacturer: 10, partNumber: 12, supplier: 9, location: 8, sheets: 6, orderNumber: 10, price: 6, total: 6.5, currency: 5.5 };
+  const right = new Set(["item", "qty", "price", "total"]);
+  const cols = bomColumns(bom).filter((c) => c.key !== "datasheet");
   const sub = [meta.subtitle, `${bom.rows.length} lines · ${bom.components} components${bom.missingPart ? ` · ${bom.missingPart} without part number` : ""}`].filter(Boolean).join(" · ");
   appendTable(
     pdf,
     fonts,
     `Bill of materials — ${meta.title}`,
     sub,
-    BOM_COLUMNS.map((c) => ({ label: c.label, w: widths[c.key], right: right.has(c.key) })),
-    bom.rows.map((r) => BOM_COLUMNS.map((c) => String(bomCell(r, c.key)))),
+    cols.map((c) => ({ label: c.label, w: widths[c.key], right: right.has(c.key) })),
+    bom.rows.map((r) => cols.map((c) => String(bomCell(r, c.key)))),
     pages,
   );
   if (bom.cables.length) {

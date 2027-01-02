@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { GitCompare, ExternalLink, Undo2, GitCommitHorizontal, GitBranch, Tag, RotateCcw, GitBranchPlus, ChevronDown, ChevronRight, Check } from "lucide-react";
+import { GitCompare, ExternalLink, Undo2, GitCommitHorizontal, GitBranch, Tag, RotateCcw, GitBranchPlus, GitMerge, ChevronDown, ChevronRight, Check } from "lucide-react";
 import { useEditor } from "../store";
 import { useEditorUI } from "./context";
 import { Button } from "@/components/ui/button";
@@ -204,6 +204,9 @@ export function HistoryPanel() {
               )}
               <span className="ml-auto text-2xs text-subtle">{save === "saved" ? "saved" : save === "dirty" || save === "saving" ? "saving…" : ""}</span>
             </div>
+            <Button size="xs" variant="ghost" className="-ml-2" onClick={() => ui.openDialog("merge")} title="Take changes made in the main line or a variant into this version">
+              <GitMerge /> Bring changes from another version…
+            </Button>
           </div>
         )}
       </section>

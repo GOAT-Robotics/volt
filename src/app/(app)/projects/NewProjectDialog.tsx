@@ -44,6 +44,15 @@ export function NewProjectDialog({ onClose, folders, templates, currentFolder, d
     api<{ organization?: { id: string; name: string; isDefault: boolean }[] }>("/api/titleblocks").then((j) => setLayouts(j.organization ?? [])).catch(() => {});
   }, []);
   const inheritedLayout = layouts.find((x) => x.id === tmpl?.titleBlockLayoutId) ?? layouts.find((x) => x.isDefault);
+  // product codes of the ERP: the code becomes the project number, so releases find their product there
+  const [codes, setCodes] = React.useState<{ code: string; name: string; family: string; taken: boolean }[]>([]);
+  React.useEffect(() => {
+    api<{ codes: { code: string; name: string; family: string; taken: boolean }[] }>("/api/product-codes").then((j) => setCodes(j.codes)).catch(() => {});
+  }, []);
+  const pickCode = (code: string) => {
+    const c = codes.find((x) => x.code === code), before = codes.find((x) => x.code === f.number);
+    setF((x) => ({ ...x, number: code, name: c && (!x.name.trim() || x.name === before?.name) ? c.name : x.name }));
+  };
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((x) => ({ ...x, [k]: v }));
   const missing = (tmpl?.requiredFields ?? []).filter((r) => !props[r]?.trim());
   const submit = async (e: React.FormEvent) => {
@@ -78,6 +87,23 @@ export function NewProjectDialog({ onClose, folders, templates, currentFolder, d
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent title="New project" description="Creates the project with a first draft version and opens it in the editor." wide>
         <form onSubmit={submit} className="grid grid-cols-2 gap-3">
+          {codes.length > 0 && (
+            <Field label="Product" className="col-span-2" hint="From the ERP. The released drawing then goes to this product by itself.">
+              <NativeSelect value={codes.some((c) => c.code === f.number) ? f.number : ""} onChange={(e) => pickCode(e.target.value)} aria-label="Product">
+                <option value="">Not a product of the ERP</option>
+                {[...new Set(codes.map((c) => c.family))].map((g) => (
+                  <optgroup key={g} label={g}>
+                    {codes.filter((c) => c.family === g).map((c) => (
+                      <option key={c.code} value={c.code} disabled={c.taken}>
+                        {c.code} {c.name}
+                        {c.taken ? " (has a project)" : ""}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </NativeSelect>
+            </Field>
+          )}
           <Field label="Name *" className="col-span-2 sm:col-span-1">
             <Input autoFocus required value={f.name} onChange={(e) => set("name", e.target.value)} placeholder="e.g. Conveyor line 3 — MCC" maxLength={200} />
           </Field>

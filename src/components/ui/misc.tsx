@@ -5,7 +5,7 @@ import * as P from "@radix-ui/react-popover";
 import * as Tabs from "@radix-ui/react-tabs";
 import * as Sw from "@radix-ui/react-switch";
 import * as Cb from "@radix-ui/react-checkbox";
-import { Check } from "lucide-react";
+import { Check, Minus } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export const TooltipProvider = T.Provider;
@@ -61,9 +61,9 @@ export function Switch({ className, ...p }: React.ComponentProps<typeof Sw.Root>
 
 export function Checkbox({ className, ...p }: React.ComponentProps<typeof Cb.Root>) {
   return (
-    <Cb.Root className={cn("flex size-3.5 shrink-0 items-center justify-center rounded-[3px] border border-border-strong bg-panel data-[state=checked]:border-accent data-[state=checked]:bg-accent", className)} {...p}>
+    <Cb.Root className={cn("flex size-3.5 shrink-0 items-center justify-center rounded-[3px] border border-border-strong bg-panel data-[state=checked]:border-accent data-[state=checked]:bg-accent data-[state=indeterminate]:border-accent data-[state=indeterminate]:bg-accent disabled:opacity-60", className)} {...p}>
       <Cb.Indicator>
-        <Check className="size-2.5 text-white" strokeWidth={3} />
+        {p.checked === "indeterminate" ? <Minus className="size-2.5 text-white" strokeWidth={3} /> : <Check className="size-2.5 text-white" strokeWidth={3} />}
       </Cb.Indicator>
     </Cb.Root>
   );

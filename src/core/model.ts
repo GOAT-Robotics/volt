@@ -292,6 +292,11 @@ export type Wire = {
   insulation?: string;
   /** conductor cross-section as entered ("1.5 mm²", "16 AWG", "1.25 sq") */
   section?: string;
+  /**
+   * length to cut as entered ("1.2 m", "850 mm", "3 ft"). A cable core without its own takes the
+   * cable's. On a wire drawn in several parts (folio reports) one part carries the whole length.
+   */
+  length?: string;
   /** names written at each end of the wire (wire markers); override the automatic end marking */
   endLabels?: { a?: string; b?: string };
   bus?: boolean;
@@ -586,6 +591,8 @@ export type Doc = {
   wiring?: WiringSettings;
   wireNumbering?: WireNumbering;
   cables?: Cable[];
+  /** limits of the load and voltage-drop check (core/loads; unset = defaults) */
+  loads?: { maxDrop?: number; headroom?: number; efficiency?: number };
   /** terminal strips: order, numbering and properties of terminals (Volt-only; labels go to .qet) */
   terminalStrips?: TerminalStrip[];
   qet?: {

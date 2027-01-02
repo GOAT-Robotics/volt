@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { X, User, GitCompare, Loader2, ArrowRight, GripVertical, Paperclip, Lock } from "lucide-react";
 import { useEditor } from "../../store";
 import { useEditorUI } from "../context";
+import { ChecklistView, useChecklist } from "../Checklist";
 import { Dialog, DialogContent, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input, Textarea, Field, NativeSelect } from "@/components/ui/input";
@@ -110,6 +111,9 @@ export function SubmitDialog({ onClose }: { onClose: () => void }) {
     }, 150);
     return () => clearTimeout(t);
   }, [q, reviewers, projectId, stepPeople]);
+  const checklist = useChecklist();
+  const missing = checklist?.items.filter((i) => !i.ok) ?? [];
+  const blocked = missing.some((i) => i.mode === "block");
   if (!v) return null;
   const submit = async () => {
     setBusy(true);
@@ -238,12 +242,17 @@ export function SubmitDialog({ onClose }: { onClose: () => void }) {
           <Field label="Commit message" hint="Uncommitted changes are committed when you submit; reviewers review exactly that commit.">
             <Input value={commitMessage} onChange={(e) => setCommitMessage(e.target.value)} placeholder="Submitted for review" maxLength={2000} />
           </Field>
+          {checklist && missing.length > 0 && (
+            <Field label="Release checklist" hint={blocked ? undefined : "You can submit it like this; approvers see the same list."}>
+              <ChecklistView list={{ ...checklist, items: missing }} onShow={onClose} />
+            </Field>
+          )}
         </div>
         <DialogFooter>
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={(!reviewers.length && !steps.length) || busy} onClick={submit}>
+          <Button variant="primary" disabled={(!reviewers.length && !steps.length) || busy || blocked} title={blocked ? "Complete the release checklist first" : undefined} onClick={submit}>
             {busy && <Loader2 className="animate-spin" />} Submit & freeze
           </Button>
         </DialogFooter>

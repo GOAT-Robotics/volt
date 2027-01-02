@@ -8,6 +8,7 @@ import { parseSettings } from "@/lib/settings";
 import { liveHooks } from "@/lib/live/hooks";
 import { forgetBranding } from "@/lib/brand";
 import { setBrand } from "@/core/brand";
+import { parseReleaseChecks } from "@/core/release-checks";
 
 export const runtime = "nodejs";
 
@@ -62,6 +63,7 @@ const Settings = z.object({
   aiReview: z
     .object({ enabled: z.boolean(), onSubmit: z.boolean(), useModel: z.boolean(), minLevel: z.enum(["error", "warning", "info"]), instructions: z.string().max(8000) })
     .default({ enabled: true, onSubmit: true, useModel: true, minLevel: "warning", instructions: "" }),
+  releaseChecks: z.record(z.string(), z.enum(["off", "warn", "block"])).optional().transform((v) => parseReleaseChecks(v)),
   mcp: z.object({ enabled: z.boolean(), allowEdits: z.boolean(), allowLibraryApproval: z.boolean().default(true) }).default({ enabled: true, allowEdits: true, allowLibraryApproval: true }),
 });
 

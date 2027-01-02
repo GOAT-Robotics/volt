@@ -23,6 +23,10 @@ import { WiringDialog } from "./WiringDialog";
 import { TitleBlockEditor } from "./TitleBlockEditor";
 import { WireNumberingDialog } from "./WireNumberingDialog";
 const WireLabelsDialog = dynamic(() => import("./WireLabelsDialog").then((m) => m.WireLabelsDialog), { ssr: false });
+const HarnessDialog = dynamic(() => import("./HarnessDialog").then((m) => m.HarnessDialog), { ssr: false });
+const LoadsDialog = dynamic(() => import("./LoadsDialog").then((m) => m.LoadsDialog), { ssr: false });
+const MatchPartsDialog = dynamic(() => import("./MatchPartsDialog").then((m) => m.MatchPartsDialog), { ssr: false });
+const MergeDialog = dynamic(() => import("./MergeDialog").then((m) => m.MergeDialog), { ssr: false });
 import { DeleteDialog } from "./DeleteDialog";
 import type { Sel } from "@/core/ops";
 import type { DeleteImpact } from "@/core/impact";
@@ -38,6 +42,10 @@ export function Dialogs({ dialog, onClose }: { dialog: { name: DialogName; arg?:
       {open("wiring") && <WiringDialog onClose={onClose} />}
       {open("wireNumbers") && <WireNumberingDialog onClose={onClose} />}
       {open("wireLabels") && <WireLabelsDialog onClose={onClose} arg={dialog?.arg as { scope?: "selection" | "page" | "all" | "cable" } | undefined} />}
+      {open("harness") && <HarnessDialog onClose={onClose} />}
+      {open("loads") && <LoadsDialog onClose={onClose} />}
+      {open("matchParts") && <MatchPartsDialog onClose={onClose} />}
+      {open("merge") && <MergeDialog onClose={onClose} />}
       {open("delete") && <DeleteDialog onClose={onClose} arg={dialog?.arg as { sel: Sel; impact?: DeleteImpact } | undefined} />}
       {open("titleBlock") && <TitleBlockEditor onClose={onClose} arg={dialog?.arg as { template?: string } | undefined} />}
       {open("export") && <ExportDialog onClose={onClose} arg={dialog?.arg as { format?: "bom" } | undefined} />}

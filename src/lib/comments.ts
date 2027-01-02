@@ -27,6 +27,8 @@ export function commentDto(c: Row) {
     body: c.body,
     status: c.status,
     author: ext ? { id: c.author.id, name: ext.name || "Unknown", bot: !!ext.bot } : { id: c.author.id, name: c.author.name, bot: !!c.author.isBot },
+    /** about a check finding that can be accepted as intended (AI reviewer comments) */
+    acceptable: !!c.finding,
     imported: ext ? { from: ext.server, email: ext.email ?? null, by: c.author.name } : null,
     createdAt: c.createdAt.toISOString(),
     updatedAt: c.updatedAt.toISOString(),

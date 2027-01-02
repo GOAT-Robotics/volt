@@ -11,6 +11,9 @@ import { uid } from "@/core/ids";
 import { defaultStyles, deepMerge, projectStyles } from "@/core/styles";
 import { PRESETS, RESERVED_CLASS_LETTERS, wireNumberingOf } from "@/core/wirenumber";
 import { STANDARDS, wiringOf, wireInfo, wirePot, wireUse, cableDesignation } from "@/core/wiring";
+import { buildHarness, harnessGaps, harnessTables } from "@/core/harness";
+import { loadReport, loadTables } from "@/core/loads";
+import type { PartIndex } from "@/core/parts";
 import { buildBom, bomCell, bomColumns, compactRefs, type BomGrouping } from "@/core/bom";
 import { addSpare, assignToStrip, collectStrips, createStrip, deleteStrip, moveToStrip, placeTerminals, removeRow, renumberStrip, setOrder, setRow, setStrip, setTerminalNumber, stripOf, terminalSymbols, TERMINAL_TYPES, terminalTypeLabel, type StripView } from "@/core/terminals";
 import { gridRef } from "@/core/xref";
@@ -394,7 +397,8 @@ export function cablesText(doc: Doc): string {
     .join("\n");
 }
 
-export type ReportKind = "bom" | "wire_list" | "terminal_plan" | "cable_list";
+export const REPORT_KINDS = ["bom", "wire_list", "terminal_plan", "cable_list", "harness_wires", "cut_list", "connector_tables", "terminations", "loads"] as const;
+export type ReportKind = (typeof REPORT_KINDS)[number];
 
 const csvCell = (v: string | number) => {
   const s = String(v ?? "");
@@ -402,12 +406,30 @@ const csvCell = (v: string | number) => {
 };
 
 /** table reports: header + rows */
-export function reportTable(doc: Doc, kind: ReportKind, o: { grouping?: BomGrouping; pages?: string[] } = {}): { title: string; header: string[]; rows: (string | number)[][] } {
+export function reportTable(doc: Doc, kind: ReportKind, o: { grouping?: BomGrouping; pages?: string[]; parts?: PartIndex } = {}): { title: string; header: string[]; rows: (string | number)[][] } {
   const pages = o.pages?.length ? o.pages.map((p) => findPage(doc, p)) : undefined;
   if (kind === "bom") {
-    const bom = buildBom(doc, { pages, grouping: o.grouping });
+    const bom = buildBom(doc, { pages, grouping: o.grouping, parts: o.parts });
     const cols = bomColumns(bom);
     return { title: `Bill of materials — ${bom.rows.length} lines, ${bom.components} components${bom.missingPart ? `, ${bom.missingPart} lines without a part number` : ""}${bom.cables.length ? `, ${bom.cables.length} cables` : ""}`, header: cols.map((c) => c.label), rows: [...bom.rows.map((r) => cols.map((c) => bomCell(r, c.key))), ...bom.cables.map((c) => ["cable", 1, "pcs", c.tag, c.type || `${c.cores} cores`, c.section, "", "", "", "", ""])] };
+  }
+  if (kind === "harness_wires" || kind === "cut_list" || kind === "connector_tables" || kind === "terminations") {
+    const h = buildHarness(doc, { parts: o.parts });
+    const t = harnessTables(h).find((x) => x.id === ({ harness_wires: "wires", cut_list: "cut", connector_tables: "connectors", terminations: "terminations" } as const)[kind])!;
+    const gaps = harnessGaps(h);
+    return { title: `${t.title} — ${h.wires.length} wires as cut (a wire drawn over several sheets is one)${gaps.length ? `. ${gaps.join(". ")}` : ""}`, header: t.header, rows: t.rows };
+  }
+  if (kind === "loads") {
+    const r = loadReport(doc, { parts: o.parts });
+    const tables = loadTables(r);
+    const width = Math.max(...tables.map((t) => t.header.length));
+    const pad = (x: (string | number)[]) => [...x, ...Array(width - x.length).fill("")];
+    const missing = r.consumers.filter((c) => c.amps === null).length;
+    return {
+      title: `Load check — supplies ${r.sources.map((s) => `${s.ref} ${s.volts ?? "?"} V`).join(", ") || "none found"}; ${missing} of ${r.consumers.length} consumers have no current (set load_current with set_component_data; a rating is only a suggestion)${r.notes.length ? `. ${r.notes.join(". ")}` : ""}`,
+      header: pad(tables[0].header) as string[],
+      rows: tables.flatMap((t, i) => [...(i ? [pad([`— ${t.title} —`]), pad(t.header)] : []), ...t.rows.map(pad)]),
+    };
   }
   if (kind === "terminal_plan") {
     const rows: (string | number)[][] = [];
@@ -430,10 +452,10 @@ export function reportTable(doc: Doc, kind: ReportKind, o: { grouping?: BomGroup
   const list = allWires(doc).filter((x) => !pages || pages.includes(x.page));
   return {
     title: `Wire list — ${list.length} wires`,
-    header: ["Wire", "From", "To", "Potential", "Use", "Colour", "Section", "Cable", "Core", "Sheet", "Cell", "Id"],
+    header: ["Wire", "From", "To", "Potential", "Use", "Colour", "Section", "Length", "Cable", "Core", "Sheet", "Cell", "Id"],
     rows: list.map((x) => {
       const i = wireInfo(doc, x.w);
-      return [x.w.label ?? "", endName(doc, x, "a"), endName(doc, x, "b"), wirePot(x.w) ?? "", wireUse(x.w) ?? "", i.color ?? "", i.section ?? "", x.w.cable ?? "", x.w.core ?? "", sheetNo(doc, x.page), gridRef(doc, x.page, x.w.pts[Math.floor(x.w.pts.length / 2)]) ?? "", short(x.w.id)];
+      return [x.w.label ?? "", endName(doc, x, "a"), endName(doc, x, "b"), wirePot(x.w) ?? "", wireUse(x.w) ?? "", i.color ?? "", i.section ?? "", x.w.length ?? "", x.w.cable ?? "", x.w.core ?? "", sheetNo(doc, x.page), gridRef(doc, x.page, x.w.pts[Math.floor(x.w.pts.length / 2)]) ?? "", short(x.w.id)];
     }),
   };
 }

@@ -32,7 +32,11 @@ export type DialogName =
   | "wireNumbers"
   | "delete"
   | "documents"
-  | "wireLabels";
+  | "wireLabels"
+  | "harness"
+  | "loads"
+  | "matchParts"
+  | "merge";
 
 export const EditorCtx = createContext<EditorUI | null>(null);
 export function useEditorUI() {

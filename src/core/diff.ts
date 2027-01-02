@@ -126,7 +126,7 @@ function diffPage(A: Doc, B: Doc, a: Page, b: Page, changes: Change[], tintA: Ma
     const det: string[] = [];
     if (!same(o.a, w.a) || !same(o.b, w.b)) det.push("connection changed");
     if ((o.label ?? "") !== (w.label ?? "")) det.push(`label: ${o.label ?? "∅"} → ${w.label ?? "∅"}`);
-    for (const k of ["fn", "insulation", "section", "cable", "core", "vclass"] as const) if ((o[k] ?? "") !== (w[k] ?? "")) det.push(`${k === "fn" ? "function" : k === "vclass" ? "class" : k}: ${o[k] ?? "∅"} → ${w[k] ?? "∅"}`);
+    for (const k of ["fn", "pot", "use", "insulation", "section", "length", "cable", "core", "vclass"] as const) if ((o[k] ?? "") !== (w[k] ?? "")) det.push(`${k === "fn" ? "function" : k === "vclass" ? "class" : k === "pot" ? "potential" : k}: ${o[k] ?? "∅"} → ${w[k] ?? "∅"}`);
     if (!same(o.override, w.override) || o.bus !== w.bus) det.push("style");
     const geo = !same(o.pts, w.pts);
     if (det.length) {

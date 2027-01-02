@@ -7,12 +7,15 @@
  *   contacts, a terminal shown on two pages) are one part; unreferenced instances count one each.
  * - Slave elements (contacts of a master), folio-report arrows, Volt junctions, hidden
  *   instances and pure graphics (no pins, no reference, no part number) are left out.
+ * - "Not connected" marks are drawing symbols, not parts.
+ * - A connector drawn pin by pin as a strip (C3:1 … C3:14 with connector symbols) is one part, C3.
  * - A component is left out when its `bom` field is "no" (Inspector → Bill of materials).
  * - The `quantity` field multiplies (e.g. 10 terminals on one strip reference, 2.5 m of cable duct).
  */
 import type { Cable, Doc, ElemInst, ElementDef, Page } from "./model";
 import { buildXlsx, type XlsxSheet } from "./xlsx";
 import { terminalBomInfo, terminalTypeLabel } from "./terminals";
+import { matchPart, type PartIndex, type PartStatus } from "./parts";
 
 export type BomGrouping = "part" | "location" | "component";
 
@@ -35,6 +38,8 @@ export type BomRow = {
   libraryIds?: string[];
   /** link to the datasheet (filled in by the exporter when documents exist) */
   datasheet?: string;
+  /** from the parts list (when the line's part number is in it) */
+  part?: { id: string; status: PartStatus; supplierPartNumber: string; price: number | null; currency: string };
 };
 
 export type BomCableRow = { tag: string; type: string; cores: number; section: string; shield: boolean; length: string; note: string };
@@ -48,6 +53,8 @@ export type Bom = {
   missingPart: number;
   /** components left out with bom = no */
   excluded: number;
+  /** lines whose part number is not in the parts list (null: no parts list given) */
+  unlisted: number | null;
 };
 
 export const BOM_EXCLUDE_VALUES = ["no", "false", "0", "exclude", "excluded", "n"];
@@ -55,11 +62,16 @@ export const BOM_EXCLUDE_VALUES = ["no", "false", "0", "exclude", "excluded", "n
 const natural = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
 export const naturalCompare = (a: string, b: string) => natural.compare(a, b);
 
+/** the "Not connected (north / east / …)" end marks of the standard library */
+const NOT_CONNECTED = /^(not[ -]?connected|no[ -]?connect(ion)?|non connect[ée])\b/i;
+export const isNotConnectedMark = (def: ElementDef | undefined, e: ElemInst): boolean => !!def && NOT_CONNECTED.test(def.name) && !e.info.label && !(e.info.manufacturer_reference ?? def.info.manufacturer_reference);
+
 function isPart(def: ElementDef | undefined, e: ElemInst, val: (k: string) => string): boolean {
   if (!def || e.hidden) return false;
   if (def.name === "volt_junction") return false;
   if (def.linkType === "slave" || def.linkType === "next_report" || def.linkType === "previous_report") return false;
   if (!def.pins.length && !e.info.label && !val("manufacturer_reference")) return false;
+  if (isNotConnectedMark(def, e)) return false;
   return true;
 }
 
@@ -74,8 +86,11 @@ function parseQty(s: string): number {
 
 type Comp = { ref: string; def: ElementDef; info: Record<string, string>; sheets: Set<number>; qty: number; ids?: string[] };
 
-/** Build the bill of materials for the given pages (default: every page that isn't archived). */
-export function buildBom(doc: Doc, opts: { pages?: Page[]; grouping?: BomGrouping } = {}): Bom {
+/**
+ * Build the bill of materials for the given pages (default: every page that isn't archived). With the
+ * parts list, every spelling of a part becomes its agreed number and manufacturer, on one line.
+ */
+export function buildBom(doc: Doc, opts: { pages?: Page[]; grouping?: BomGrouping; parts?: PartIndex } = {}): Bom {
   const grouping = opts.grouping ?? "part";
   const ordered = [...doc.pages].filter((p) => !p.archived).sort((a, b) => a.order - b.order);
   const sheetNo = new Map(ordered.map((p, i) => [p.id, i + 1]));
@@ -123,17 +138,30 @@ export function buildBom(doc: Doc, opts: { pages?: Page[]; grouping?: BomGroupin
     byRef.delete(r);
     excluded++;
   }
-  const comps = [...byRef.values(), ...loose];
-  // terminal strips: default part numbers per terminal, and spare terminals on the rail
-  if (doc.terminalStrips?.length && pages.length === ordered.length) {
+  let comps = [...byRef.values(), ...loose];
+  // terminal strips: default part numbers per terminal, connectors drawn pin by pin, and spare terminals on the rail
+  {
     const t = terminalBomInfo(doc);
+    for (const k of t.connectors) {
+      const pins = comps.filter((c) => k.refs.has(c.ref));
+      if (!pins.length) continue;
+      const info: Record<string, string> = Object.assign({}, ...pins.map((c) => c.info).reverse());
+      delete info.quantity;
+      info.description = k.description || `Connector, ${k.poles} pole${k.poles === 1 ? "" : "s"}`;
+      if (k.partNumber) info.manufacturer_reference = k.partNumber;
+      if (k.manufacturer) info.manufacturer = k.manufacturer;
+      comps = comps.filter((c) => !k.refs.has(c.ref));
+      // each connector is its own line unless it has a part number (the symbol says only "connector pin")
+      const def = { ...pins[0].def, id: `connector:${k.poles}:${pins[0].def.id}` };
+      comps.push({ ref: k.tag, def, info, sheets: new Set(pins.flatMap((c) => [...c.sheets])), qty: 1, ids: pins.flatMap((c) => c.ids ?? []) });
+    }
     for (const c of comps) {
       const p = t.partByRef.get(c.ref);
       if (!p) continue;
       if (p.partNumber && !c.info.manufacturer_reference) c.info.manufacturer_reference = p.partNumber;
       if (p.manufacturer && !c.info.manufacturer) c.info.manufacturer = p.manufacturer;
     }
-    for (const sp of t.spares) {
+    for (const sp of pages.length === ordered.length ? t.spares : []) {
       const def = { id: `spare-terminal:${sp.type}`, name: "terminal", names: { en: `Terminal (${terminalTypeLabel(sp.type).toLowerCase()})` }, pins: [], info: {} } as unknown as ElementDef;
       const info: Record<string, string> = { description: `Terminal, ${terminalTypeLabel(sp.type).toLowerCase()} (spare)` };
       if (sp.partNumber) info.manufacturer_reference = sp.partNumber;
@@ -141,6 +169,22 @@ export function buildBom(doc: Doc, opts: { pages?: Page[]; grouping?: BomGroupin
       comps.push({ ref: sp.ref, def, info, sheets: new Set(), qty: 1 });
     }
   }
+
+  // the parts list decides how a part is written
+  const listed = new Map<Comp, NonNullable<BomRow["part"]>>();
+  if (opts.parts?.size)
+    for (const c of comps) {
+      const m = matchPart(opts.parts, c.info.manufacturer_reference);
+      if (!m) continue;
+      const p = m.part;
+      c.info.manufacturer_reference = p.partNumber;
+      if (p.manufacturer) c.info.manufacturer = p.manufacturer;
+      if (p.supplier) c.info.supplier = p.supplier;
+      if (p.rating && !c.info.rating) c.info.rating = p.rating;
+      if (p.name) c.info.description = p.name;
+      if (p.unit && !c.info.unity) c.info.unity = p.unit;
+      listed.set(c, { id: p.id, status: p.status, supplierPartNumber: p.supplierPartNumber, price: p.price, currency: p.currency });
+    }
 
   const symbolName = (d: ElementDef) => d.names.en ?? Object.values(d.names)[0] ?? d.name;
   const rowOf = (c: Comp): Omit<BomRow, "item"> => ({
@@ -157,6 +201,7 @@ export function buildBom(doc: Doc, opts: { pages?: Page[]; grouping?: BomGroupin
     sheets: [...c.sheets].filter(Boolean).sort((a, b) => a - b),
     ids: c.ids ?? [],
     libraryIds: c.def.source?.libraryElementId ? [c.def.source.libraryElementId] : [],
+    ...(listed.has(c) ? { part: listed.get(c) } : {}),
   });
 
   let rows: Omit<BomRow, "item">[];
@@ -207,6 +252,7 @@ export function buildBom(doc: Doc, opts: { pages?: Page[]; grouping?: BomGroupin
     components: comps.length,
     missingPart: rows.filter((r) => !r.partNumber).length,
     excluded,
+    unlisted: opts.parts ? rows.filter((r) => r.partNumber && !r.part).length : null,
   };
 }
 
@@ -244,10 +290,21 @@ export const BOM_COLUMNS = [
   { key: "sheets", label: "Sheets" },
 ] as const;
 
-type BomKey = (typeof BOM_COLUMNS)[number]["key"] | "datasheet";
-/** the columns of a BOM (Datasheet only when links exist) */
+type BomKey = (typeof BOM_COLUMNS)[number]["key"] | "orderNumber" | "price" | "total" | "currency" | "datasheet";
+/** the columns of a BOM (order number, prices and Datasheet only when there are any) */
 export function bomColumns(bom: Bom): { key: BomKey; label: string }[] {
-  return bom.rows.some((r) => r.datasheet) ? [...BOM_COLUMNS, { key: "datasheet", label: "Datasheet" }] : [...BOM_COLUMNS];
+  const out: { key: BomKey; label: string }[] = [...BOM_COLUMNS];
+  if (bom.rows.some((r) => r.part?.supplierPartNumber)) out.push({ key: "orderNumber", label: "Supplier part no." });
+  if (bom.rows.some((r) => r.part?.price != null)) out.push({ key: "price", label: "Unit price" }, { key: "total", label: "Total" }, { key: "currency", label: "Currency" });
+  if (bom.rows.some((r) => r.datasheet)) out.push({ key: "datasheet", label: "Datasheet" });
+  return out;
+}
+const lineTotal = (r: BomRow) => (r.part?.price != null ? Math.round(r.qty * r.part.price * 100) / 100 : null);
+/** cost of the lines that have a price, per currency, and how many lines have none */
+export function bomCost(bom: Bom): { totals: { currency: string; amount: number }[]; unpriced: number } {
+  const t = new Map<string, number>();
+  for (const r of bom.rows) if (lineTotal(r) !== null) t.set(r.part!.currency, (t.get(r.part!.currency) ?? 0) + lineTotal(r)!);
+  return { totals: [...t].map(([currency, amount]) => ({ currency, amount: Math.round(amount * 100) / 100 })), unpriced: bom.rows.filter((r) => lineTotal(r) === null).length };
 }
 
 /** fill in datasheet links: by placed component, library element or part number */
@@ -258,6 +315,10 @@ export function attachDatasheets(bom: Bom, idx: { byElement: Record<string, stri
 
 export function bomCell(r: BomRow, key: BomKey): string | number {
   if (key === "datasheet") return r.datasheet ?? "";
+  if (key === "orderNumber") return r.part?.supplierPartNumber ?? "";
+  if (key === "price") return r.part?.price ?? "";
+  if (key === "total") return lineTotal(r) ?? "";
+  if (key === "currency") return r.part?.price != null ? r.part.currency : "";
   if (key === "refs") return compactRefs(r.refs);
   if (key === "sheets") return r.sheets.join(", ");
   return r[key];
@@ -298,7 +359,7 @@ export function bomToXlsx(bom: Bom, meta: { title: string; subtitle?: string }):
       title: [meta.title, ...(meta.subtitle ? [meta.subtitle] : [])],
       header: bomColumns(bom).map((c): string => c.label),
       rows: bom.rows.map((r) => bomColumns(bom).map((c) => bomCell(r, c.key))),
-      widths: [6, 7, 6, 28, 30, 20, 18, 22, 16, 14, 10, 50],
+      widths: [6, 7, 6, 28, 30, 20, 18, 22, 16, 14, 10, ...bomColumns(bom).slice(BOM_COLUMNS.length).map((c) => (c.key === "datasheet" ? 50 : c.key === "orderNumber" ? 20 : 11))],
     },
   ];
   if (bom.cables.length)

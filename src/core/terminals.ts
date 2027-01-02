@@ -13,6 +13,7 @@ import { rotOrient } from "./geometry";
 import { wireInfo } from "./wiring";
 import { uid } from "./ids";
 import { isReportDef } from "./reports";
+import { isConnector } from "./mating";
 
 export const TERMINAL_TYPES: { id: TerminalType; label: string; short: string }[] = [
   { id: "feed", label: "Feed-through", short: "" },
@@ -730,16 +731,56 @@ export function terminalPlanCsv(doc: Doc, tags?: string[]): string {
   return "﻿" + [PLAN_COLUMNS.join(","), ...terminalPlanRows(doc, tags).map((r) => r.map(cell).join(","))].join("\r\n") + "\r\n";
 }
 
-/** BOM data for terminals: part number per reference, and spare terminals. */
-export function terminalBomInfo(doc: Doc): { partByRef: Map<string, { partNumber?: string; manufacturer?: string }>; spares: { ref: string; partNumber?: string; manufacturer?: string; type: TerminalType }[] } {
+/** a symbol that draws one or more poles of a connector (some are typed as terminals so they can sit in a strip) */
+const isConnectorPole = (d: ElementDef) => isConnector(d.linkType === "terminal" ? { ...d, linkType: "simple" } : d);
+
+/**
+ * BOM data for terminals: part number per reference, terminals that are only on the rail (spares), and
+ * strips that are really one multi-pole connector (drawn pin by pin with connector symbols).
+ *
+ * A row's `spare` flag says how it was created, not where it is now: a terminal that has since been
+ * drawn is a terminal in use, so the drawing decides (as the terminal plan does).
+ */
+export function terminalBomInfo(doc: Doc): {
+  partByRef: Map<string, { partNumber?: string; manufacturer?: string }>;
+  spares: { ref: string; partNumber?: string; manufacturer?: string; type: TerminalType }[];
+  connectors: { tag: string; refs: Set<string>; poles: number; partNumber?: string; manufacturer?: string; description?: string }[];
+} {
   const partByRef = new Map<string, { partNumber?: string; manufacturer?: string }>();
   const spares: { ref: string; partNumber?: string; manufacturer?: string; type: TerminalType }[] = [];
-  for (const s of doc.terminalStrips ?? []) {
-    for (const r of s.rows) {
-      const pn = r.partNumber ?? s.partNumber;
-      if (r.spare) spares.push({ ref: refOf(s, r.num), partNumber: pn, manufacturer: s.manufacturer, type: r.type ?? "feed" });
-      else if (pn || s.manufacturer) partByRef.set(refOf(s, r.num), { partNumber: pn, manufacturer: s.manufacturer });
+  const connectors: ReturnType<typeof terminalBomInfo>["connectors"] = [];
+  const drawn = new Map<string, ElementDef[]>();
+  for (const p of doc.pages) {
+    if (p.archived) continue;
+    for (const e of p.elements) {
+      const ref = e.info.label?.trim();
+      const def = doc.defs[e.defId];
+      // an off-page arrow may carry the terminal's name (the signal): it is not the terminal
+      if (!ref || !def || e.hidden || def.linkType === "next_report" || def.linkType === "previous_report") continue;
+      drawn.set(ref, [...(drawn.get(ref) ?? []), def]);
     }
   }
-  return { partByRef, spares };
+  for (const s of doc.terminalStrips ?? []) {
+    const refs = s.rows.map((r) => refOf(s, r.num));
+    const symbols = refs.flatMap((r) => drawn.get(r) ?? []);
+    if (symbols.length && symbols.every(isConnectorPole)) {
+      connectors.push({ tag: s.tag, refs: new Set(refs), poles: s.rows.length, partNumber: s.partNumber, manufacturer: s.manufacturer, description: s.description });
+      continue;
+    }
+    for (const r of s.rows) {
+      const ref = refOf(s, r.num);
+      const pn = r.partNumber ?? s.partNumber;
+      if (r.spare && !drawn.has(ref)) spares.push({ ref, partNumber: pn, manufacturer: s.manufacturer, type: r.type ?? "feed" });
+      else if (pn || s.manufacturer) partByRef.set(ref, { partNumber: pn, manufacturer: s.manufacturer });
+    }
+  }
+  // poles named "C1:1", "C1:2" … without a saved strip
+  const known = new Set(connectors.flatMap((c) => [...c.refs]));
+  const poles = new Map<string, Set<string>>();
+  for (const [ref, defs] of drawn) {
+    const tag = /^(.+):[A-Za-z0-9.+-]+$/.exec(ref)?.[1];
+    if (tag && !known.has(ref) && !(doc.terminalStrips ?? []).some((s) => s.tag === tag) && defs.every(isConnectorPole)) poles.set(tag, (poles.get(tag) ?? new Set()).add(ref));
+  }
+  for (const [tag, refs] of poles) if (refs.size > 1) connectors.push({ tag, refs, poles: refs.size });
+  return { partByRef, spares, connectors };
 }

@@ -615,6 +615,10 @@ export const COMMANDS: Command[] = [
       ui.toast(`${tags.length} strip${tags.length === 1 ? "" : "s"} on ${n} terminal diagram sheet${n === 1 ? "" : "s"}`, { undo: true });
     },
   },
+  { id: "harness", label: "Harness build pack… (wire lengths, cut list, connector tables, terminations)", section: "Project", run: (ui) => ui.openDialog("harness") },
+  { id: "loads", label: "Loads and voltage drop… (fuses, converters, consumers)", section: "Project", run: (ui) => ui.openDialog("loads") },
+  { id: "matchParts", label: "Match parts with the parts list…", section: "Project", run: (ui) => ui.openDialog("matchParts") },
+  { id: "merge", label: "Bring changes from another version… (main line ↔ variant)", section: "Project", enabled: (s) => editable(s) && !!s.version, run: (ui) => ui.openDialog("merge") },
   { id: "terminals", label: "Terminal strips… (order, numbers, bridges, terminal plan)", section: "Project", run: (ui) => ui.openDialog("terminals") },
   { id: "projectProps", label: "Project properties…", section: "Project", run: (ui) => ui.openDialog("projectProps") },
   { id: "export", label: "Export…", section: "Project", keys: "⌘E", enabled: (s) => s.version?.canExport ?? true, run: (ui) => ui.openDialog("export") },

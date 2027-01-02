@@ -16,7 +16,9 @@ import { rolesAllow, type Role } from "../roles";
 import { projectAudience } from "../access";
 import { diffDocs } from "@/core/diff";
 import type { Doc } from "@/core/model";
-import { reportTable, reportText, type ReportKind } from "./project";
+import { partsFor } from "../parts";
+import { checklistText } from "../checklist";
+import { REPORT_KINDS, reportTable, reportText, type ReportKind } from "./project";
 import { FILE_FORMATS, fileMime, makeFile, signFileLink, type FileFormat } from "./files";
 import { sheetNo } from "./doc";
 import { assertCanEdit, editDrawing, page, plural, readVersion, resolveVersion, tool, ToolError, undoChanges, undoEntries, version, via, vName, type Env, type Tool } from "./kit";
@@ -161,7 +163,7 @@ export const WORKFLOW_TOOLS: Tool[] = [
       });
       try {
         const r = await submitForReview(env.ctx, id, { reviewers: picked.map((u) => ({ userId: u.id })), dueDate: x.due_date ?? null, instructions: x.instructions ?? "", commitMessage: x.commit_message, sequential: x.sequential }, { via: via(env) });
-        return `Submitted ${vName(a)} for review to ${picked.map((u) => u.name).join(", ")}${x.sequential ? " (in order)" : ""}${x.due_date ? `, due ${x.due_date}` : ""} — review ${r.reviewId}${r.aiReview ? "; the AI reviewer runs its first pass and posts findings as comments" : ""}. The version is frozen now.`;
+        return `Submitted ${vName(a)} for review to ${picked.map((u) => u.name).join(", ")}${x.sequential ? " (in order)" : ""}${x.due_date ? `, due ${x.due_date}` : ""} — review ${r.reviewId}${r.aiReview ? "; the AI reviewer runs its first pass and posts findings as comments" : ""}. The version is frozen now.${checklistText(r.checklist).length ? `\nRelease checklist, for the reviewers to weigh:\n${checklistText(r.checklist).join("\n")}` : ""}`;
       } catch (e) {
         if (e instanceof HttpError) throw new ToolError(e.message);
         throw e;
@@ -199,22 +201,22 @@ export const WORKFLOW_TOOLS: Tool[] = [
   /* ---------------------------------- reports and files ---------------------------------- */
   tool({
     name: "get_report",
-    title: "Reports: BOM, wire list, terminal plan, cable list",
+    title: "Reports: BOM, wires, harness, loads, terminals, cables",
     area: "Reports & files",
-    description: "A report as a table in the reply: bill of materials (grouping by part number, location or component), wire list (number, from, to, potential, colour, section, cable), terminal plan, cable list (core by core). export_file gives the same as CSV / Excel.",
+    description: "A report as a table in the reply: bill of materials (grouping by part number, location or component), wire list (number, from, to, potential, colour, section, cable), terminal plan, cable list (core by core); for building: harness_wires (wires as they are cut, with both ends, length and terminations), cut_list, connector_tables (pin by pin), terminations; loads (current behind every fuse and converter, consumers, voltage drop). export_file gives the same as CSV / Excel (harness_xlsx: the whole harness pack).",
     access: "read",
     annotations: { readOnlyHint: true },
-    input: z.object({ version, report: z.enum(["bom", "wire_list", "terminal_plan", "cable_list"]), grouping: z.enum(["part", "location", "component"]).optional(), pages: z.array(page).optional() }),
+    input: z.object({ version, report: z.enum(REPORT_KINDS), grouping: z.enum(["part", "location", "component"]).optional(), pages: z.array(page).optional() }),
     run: async (x, env) => {
       const { a, doc } = await readVersion(env, x.version);
-      return `${vName(a)}\n${reportText(reportTable(doc, x.report as ReportKind, { grouping: x.grouping, pages: x.pages }))}`;
+      return `${vName(a)}\n${reportText(reportTable(doc, x.report as ReportKind, { grouping: x.grouping, pages: x.pages, parts: await partsFor(env.ctx, a.project.workspaceId) }))}`;
     },
   }),
   tool({
     name: "export_file",
     title: "Export a file",
     area: "Reports & files",
-    description: `Make a file of a version and get a download link (valid 1 hour; works in a browser): ${FILE_FORMATS.join(", ")}. pdf: the drawing set (paper A3 default, A4, A2, A1, A0, fit); dxf / svg / png: one file per page (a zip for several); qet: QElectroTech project; volt: sealed .volt with comments and reviews; bom_xlsx / bom_csv; wire_list_csv; terminal_plan_csv; cable_list_csv. Requires the export permission.`,
+    description: `Make a file of a version and get a download link (valid 1 hour; works in a browser): ${FILE_FORMATS.join(", ")}. pdf: the drawing set (paper A3 default, A4, A2, A1, A0, fit); dxf / svg / png: one file per page (a zip for several); qet: QElectroTech project; volt: sealed .volt with comments and reviews; bom_xlsx / bom_csv; wire_list_csv; terminal_plan_csv; cable_list_csv; harness_xlsx / harness_pdf: wires as cut, cut list, connector tables, terminations. Requires the export permission.`,
     access: "read",
     annotations: { readOnlyHint: true },
     input: z.object({ version, format: z.enum(FILE_FORMATS), pages: z.array(page).optional(), paper: z.enum(["A4", "A3", "A2", "A1", "A0", "fit"]).optional() }),

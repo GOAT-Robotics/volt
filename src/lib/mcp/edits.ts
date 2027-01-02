@@ -14,6 +14,7 @@ import { replaceSymbol as replaceSymbolCore } from "@/core/replace";
 import { convertShapesToWires, isOpenPath } from "@/core/shapes";
 import { despike, gridFriendlyScales, offGridComponents, straightenWires } from "@/core/straighten";
 import { computeNets } from "@/core/topology";
+import { normLength, setWireLengths } from "@/core/harness";
 import { projectNets } from "@/core/erc";
 import { freePins, setNoConnect } from "@/core/noconnect";
 import { wireNumberingOf } from "@/core/wirenumber";
@@ -34,7 +35,7 @@ const isReport = (d: ElementDef | undefined) => d?.linkType === "next_report" ||
 /* ------------------------------------------------------------------ */
 
 /** the editor's info keys for the friendly field names */
-export const INFO_FIELDS = { description: "description", rating: "rating", part_number: "manufacturer_reference", manufacturer: "manufacturer", supplier: "supplier", location: "location", function: "function", comment: "comment", quantity: "quantity", unit: "unity", designation: "designation" } as const;
+export const INFO_FIELDS = { description: "description", rating: "rating", part_number: "manufacturer_reference", manufacturer: "manufacturer", supplier: "supplier", location: "location", function: "function", comment: "comment", quantity: "quantity", unit: "unity", designation: "designation", load_current: "load_current", output_current: "output_current", termination: "termination" } as const;
 export type InfoField = keyof typeof INFO_FIELDS;
 
 /**
@@ -225,6 +226,8 @@ export type WirePatch = {
   use?: string;
   colour?: string;
   section?: string;
+  /** length to cut ("850 mm"); set for the whole wire, also where it is drawn over several sheets */
+  length?: string;
   cable?: string;
   core?: string;
   /** supply (wire class) by letter, id or name; "PE" = protective earth; "" = detect */
@@ -312,6 +315,12 @@ export function setWires(doc: Doc, wireIds: string[], patch: WirePatch, o: { app
       }
     }
   if (!n) throw new EditError("No such wires");
+  // a wire drawn over several sheets has one length: set for the whole wire
+  if (patch.length !== undefined) {
+    const v = patch.length.trim() ? normLength(patch.length) : undefined;
+    if (patch.length.trim() && !v) throw new EditError(`"${patch.length}" is not a length — e.g. "850 mm" or "1.2 m"`);
+    setWireLengths(doc, new Map(wireIds.map((id) => [id, v])));
+  }
   let net = 0;
   const netPages = new Set<string>();
   if (o.applyToNet) {

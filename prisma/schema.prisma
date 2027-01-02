@@ -104,6 +104,7 @@ model Workspace {
   projectTemplates  ProjectTemplate[]
   titleBlockLayouts TitleBlockLayout[]
   customRoles       CustomRole[]
+  parts             Part[]
   audit             AuditEvent[]
 }
 
@@ -175,6 +176,8 @@ model Project {
   favorites   Favorite[]
   attachments Attachment[]
   documents   PartDocument[]
+  accepted    AcceptedFinding[]
+  merges      VersionMerge[]
 
   @@index([workspaceId, state])
   @@index([workspaceId, state, updatedAt])
@@ -502,6 +505,75 @@ model ReviewAssignment {
 }
 
 /// status: OPEN | RESOLVED | REJECTED | REOPENED
+/// status: OPEN | RESOLVED | REJECTED | REOPENED
+/// A check finding the team decided is intended, with the reason. Belongs to the project: it holds for
+/// every version and variant until it is withdrawn (or the fact it is about changes: another key).
+model AcceptedFinding {
+  id          String   @id @default(cuid())
+  projectId   String
+  key         String // core/findings findingKey: rule | component / wire ids | fact
+  code        String
+  level       String
+  message     String
+  reason      String
+  versionId   String? // version it was accepted on
+  createdById String
+  createdAt   DateTime @default(now())
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, key])
+}
+
+/// Changes brought from one version into another (main line → variant, or back). Later merges use it to
+/// tell a deliberate difference from one that was never looked at.
+model VersionMerge {
+  id            String   @id @default(cuid())
+  projectId     String
+  versionId     String // the version that received the changes
+  fromVersionId String
+  fromHash      String   @default("") // docHash of the source as it was merged (a draft may move on)
+  applied       Int      @default(0)
+  skipped       String   @default("[]") // JSON change keys left out on purpose
+  createdById   String
+  createdAt     DateTime @default(now())
+  project       Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([versionId])
+  @@index([projectId])
+}
+
+/// The organization's parts list: one record per purchased part, however drawings spell it.
+model Part {
+  id                 String    @id @default(cuid())
+  workspaceId        String
+  key                String // normalised part number (core/parts partKey), unique in the workspace
+  partNumber         String
+  manufacturer       String    @default("")
+  name               String    @default("") // what the BOM calls it
+  category           String    @default("")
+  rating             String    @default("")
+  supplier           String    @default("")
+  supplierPartNumber String    @default("")
+  unit               String    @default("pcs")
+  price              Float?
+  currency           String    @default("")
+  loadA              Float? // current it draws from its supply (load check)
+  termination        String    @default("") // crimp contact / ferrule / lug for its wires (harness pack)
+  url                String    @default("") // datasheet or product page
+  notes              String    @default("")
+  aliases            String    @default("[]") // JSON other spellings and order numbers
+  status             String    @default("DRAFT") // DRAFT | APPROVED | OBSOLETE
+  createdById        String
+  approvedById       String?
+  approvedAt         DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+  workspace          Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, key])
+  @@index([workspaceId, status])
+}
+
 model Comment {
   id        String   @id @default(cuid())
   projectId String
@@ -518,6 +590,9 @@ model Comment {
   origin         String?
   /// author outside this server (imported from a .volt file): JSON {name,email,bot,server}
   externalAuthor String?
+  /// AI reviewer comments about a check: JSON {key, code, level, message} (core/findings), so the
+  /// finding can be accepted from the comment
+  finding   String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
@@ -692,4 +767,35 @@ model ReleaseCopy {
   @@index([workspaceId, createdAt])
   @@index([versionId, createdAt])
   @@index([sha256])
+}
+
+/// What GOAT ERP knows about the parts used in drawings (sent by the ERP, lib/erp.ts): item code, stock,
+/// orders, cost. `key` is the line key of the bill of materials the ERP reads. Read only in Volt.
+model ErpPart {
+  key    String   @id
+  code   String   @default("")
+  name   String   @default("")
+  unit   String   @default("")
+  stock  Float?
+  coming Float?
+  needed Float?
+  cost   Float?
+  due    String?
+  web    String   @default("")
+  path   String   @default("")
+  run    String
+  seenAt DateTime
+}
+
+/// Product codes of GOAT ERP (sent by the ERP, lib/erp.ts). A project that has one as its number is the drawing
+/// of that product, and its releases reach the product in the ERP by themselves. Read only in Volt.
+model ErpCode {
+  code    String   @id
+  name    String
+  family  String   @default("")
+  active  Boolean  @default(true)
+  product String   @default("")
+  web     String   @default("")
+  path    String   @default("")
+  seenAt  DateTime
 }

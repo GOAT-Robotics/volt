@@ -31,6 +31,24 @@ export function describeAudit(type: string, data: Record<string, unknown>): stri
       if (data.message) parts.push(`“${String(data.message).slice(0, 80)}”`);
       if (data.via) parts.push(String(data.via).replace(/^mcp: /, "via AI assistant: "));
       break;
+    case "finding.accept":
+    case "finding.withdraw":
+      if (data.message) parts.push(`“${String(data.message).slice(0, 100)}”${Number(data.count) > 1 ? ` and ${Number(data.count) - 1} more` : ""}`);
+      if (data.reason) parts.push(`reason: ${String(data.reason).slice(0, 120)}`);
+      break;
+    case "version.merge":
+      if (data.from) parts.push(`from v${data.from}`);
+      if (data.applied !== undefined) parts.push(`${data.applied} change${data.applied === 1 ? "" : "s"}`);
+      break;
+    case "erp.linked":
+      if (data.product) parts.push(String(data.product));
+      break;
+    case "part.create":
+    case "part.update":
+    case "part.delete":
+      if (data.partNumber) parts.push([data.manufacturer, data.partNumber].filter(Boolean).join(" "));
+      if (data.status) parts.push(String(data.status).toLowerCase());
+      break;
     case "mcp.edit":
       if (data.summary) parts.push(String(data.summary).split("\n")[0].slice(0, 160));
       if (data.token) parts.push(`(token “${data.token}”)`);

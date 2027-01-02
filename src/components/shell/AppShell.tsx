@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { FolderKanban, Library, Inbox, Search, Settings, Moon, Sun, Monitor, LogOut, ChevronsUpDown, ScrollText, Bot, FileSearch } from "lucide-react";
+import { FolderKanban, Library, Package, Inbox, Search, Settings, Moon, Sun, Monitor, LogOut, ChevronsUpDown, ScrollText, Bot, FileSearch, Warehouse } from "lucide-react";
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 import { Avatar, TooltipProvider } from "@/components/ui/misc";
@@ -11,13 +11,15 @@ import { Toaster } from "sonner";
 import { LogoMark } from "@/components/brand/Logo";
 import { signOutAction } from "@/app/actions/auth";
 
-export type ShellUser = { name: string; email: string; roles: string[]; library?: boolean; isAdmin: boolean; workspace: string; workspaces: { id: string; name: string }[]; workspaceId: string; /** the MCP server is on and the role allows it: "Connect AI" */ mcp?: boolean; /** may read the audit log */ audit?: boolean };
+export type ShellUser = { name: string; email: string; roles: string[]; library?: boolean; /** sees the parts list (members, not external partners) */ parts?: boolean; /** the ERP connection is on: "ERP stock" */ erp?: boolean; isAdmin: boolean; workspace: string; workspaces: { id: string; name: string }[]; workspaceId: string; /** the MCP server is on and the role allows it: "Connect AI" */ mcp?: boolean; /** may read the audit log */ audit?: boolean };
 
 export function AppShell({ user, children, inboxCount }: { user: ShellUser; children: React.ReactNode; inboxCount: number }) {
   const path = usePathname();
   const nav = [
     { href: "/projects", label: "Projects", icon: <FolderKanban /> },
     ...(user.library === false ? [] : [{ href: "/library", label: "Library", icon: <Library /> }]),
+    ...(user.parts ? [{ href: "/parts", label: "Parts", icon: <Package /> }] : []),
+    ...(user.erp ? [{ href: "/erp", label: "ERP stock", icon: <Warehouse /> }] : []),
     { href: "/reviews", label: "My reviews", icon: <Inbox />, badge: inboxCount },
     { href: "/search", label: "Search", icon: <Search /> },
     ...(user.mcp ? [{ href: "/connect", label: "Connect AI", icon: <Bot /> }] : []),

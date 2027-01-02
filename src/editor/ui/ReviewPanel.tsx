@@ -1,9 +1,11 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, CornerDownRight, MapPin, RotateCcw, X, MessageSquare, ThumbsDown, AlertCircle, Clock, Bot, Sparkles, ChevronDown, ChevronRight, Eye, EyeOff, PenLine, Eraser } from "lucide-react";
+import { Check, CornerDownRight, MapPin, RotateCcw, X, MessageSquare, ThumbsDown, AlertCircle, Clock, Bot, Sparkles, ChevronDown, ChevronRight, Eye, EyeOff, PenLine, Eraser, ShieldCheck } from "lucide-react";
 import { ClearAiFindings } from "./WorkflowCard";
 import { setAiHidden, setCommentsHidden, useEditor, type CommentPin } from "../store";
 import { useEditorUI } from "./context";
+import { AcceptBox } from "./AcceptBox";
+import { loadAccepted, useAccepted } from "../data";
 import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
 import { Avatar, Badge, Empty, Spinner } from "@/components/ui/misc";
@@ -26,6 +28,8 @@ type C = {
   body: string;
   status: string;
   author: { id: string; name: string; bot?: boolean };
+  /** about a check finding: it can be accepted as intended */
+  acceptable?: boolean;
   /** came from a .volt file: written on another server, imported by `by` */
   imported?: { from: string; email: string | null; by: string } | null;
   createdAt: string;
@@ -342,6 +346,20 @@ export function ReviewBox({ info, reload }: { info: ReviewInfo; reload: () => vo
 
 function Thread({ root, replies, active, onLocate, reload, canComment, versionId }: { root: C; replies: C[]; active: boolean; onLocate: () => void; reload: () => void; canComment: boolean; versionId: string }) {
   const [reply, setReply] = useState(false);
+  const [accepting, setAccepting] = useState(false);
+  const ui = useEditorUI();
+  const { canAccept } = useAccepted();
+  const accept = async (reason: string) => {
+    try {
+      await api(`/api/versions/${versionId}/findings`, { method: "POST", json: { commentIds: [root.id], reason } });
+      await loadAccepted(versionId);
+      setAccepting(false);
+      void refreshFlow();
+      reload();
+    } catch (e) {
+      ui.toast((e as Error).message, { tone: "error" });
+    }
+  };
   const setStatus = async (status: string) => {
     await api(`/api/comments/${root.id}`, { method: "PATCH", json: { status } });
     reload();
@@ -365,6 +383,11 @@ function Thread({ root, replies, active, onLocate, reload, canComment, versionId
                 <Button size="xs" variant="ghost" onClick={() => setStatus("REJECTED")}>
                   <X /> Won’t fix
                 </Button>
+                {root.acceptable && canAccept && (
+                  <Button size="xs" variant="ghost" title="Intended: close it and do not report it again in this project" onClick={() => setAccepting(!accepting)} aria-expanded={accepting}>
+                    <ShieldCheck /> Accept as intended
+                  </Button>
+                )}
               </>
             ) : (
               <Button size="xs" variant="ghost" onClick={() => setStatus("REOPENED")}>
@@ -378,6 +401,11 @@ function Thread({ root, replies, active, onLocate, reload, canComment, versionId
         )}
         {root.status !== "OPEN" && <StatusBadge status={root.status} className="ml-auto" />}
       </div>
+      {accepting && (
+        <div className="mt-2 pl-7">
+          <AcceptBox onAccept={accept} onCancel={() => setAccepting(false)} />
+        </div>
+      )}
       {replies.length > 0 && (
         <div className="mt-2 space-y-2 border-l-2 border-border pl-3">
           {replies.map((r) => (

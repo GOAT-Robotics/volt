@@ -64,6 +64,10 @@ A file proves only what its seal proves.
   email). Signature evidence (sign-in time, IP address, browser) is included only when the person
   exporting manages the project. Library datasheets stay in the library.
 
+**What stays on the server.** Accepted check findings, the parts list and the record of merged versions
+are not part of a `.volt` file. Whoever opens the file on another server gets every finding again and
+decides for themselves. Wire lengths, load currents and the load limits are part of the drawing and travel along.
+
 ## Archive layout (format version 1)
 
 A ZIP archive (deflate). Entries:

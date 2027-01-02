@@ -11,8 +11,9 @@
  * Ids are shown as the first 8 characters ("#1a2b3c4d"); any unique prefix of 6+ characters works.
  */
 import type { Doc, ElemInst, ElementDef, Page, PinDef, Pt, Wire } from "@/core/model";
-import { projectNets, checkElectrical, indexElements } from "@/core/erc";
-import { validateDoc } from "@/core/validate";
+import { projectNets, indexElements } from "@/core/erc";
+import type { PartIndex } from "@/core/parts";
+import { runChecks, splitAccepted, type AcceptedFinding } from "@/core/findings";
 import { gridRef } from "@/core/xref";
 import { wireInfo, wiringOf, STANDARDS, wirePot, wireUse } from "@/core/wiring";
 import { wireNumberingOf } from "@/core/wirenumber";
@@ -406,7 +407,18 @@ export function netlistText(doc: Doc, o: { page?: Page; limit?: number } = {}): 
 }
 
 /** rule checks: electrical (ERC) and drawing validation */
-export function checksText(doc: Doc): { text: string; errors: number; warnings: number } {
+/** short, stable code of a finding ("f:9k2m4x1"), so an assistant can name it */
+export function findingCode(key: string): string {
+  let a = 0x811c9dc5, b = 0x1000193;
+  for (let i = 0; i < key.length; i++) {
+    a = Math.imul(a ^ key.charCodeAt(i), 0x01000193) >>> 0;
+    b = Math.imul(b ^ key.charCodeAt(i), 0x85ebca6b) >>> 0;
+  }
+  return `f:${a.toString(36)}${(b & 0xffff).toString(36)}`;
+}
+
+/** all checks as text; findings carry a short code ("f:1a2b3c") that accept_finding takes */
+export function checksText(doc: Doc, accepted: AcceptedFinding[] = [], parts?: PartIndex): { text: string; errors: number; warnings: number } {
   const idx = indexElements(doc);
   const wireAt = new Map(allWires(doc).map((x) => [x.w.id, x]));
   const name = (id: string) => {
@@ -416,17 +428,15 @@ export function checksText(doc: Doc): { text: string; errors: number; warnings: 
     if (w) return `wire ${w.w.label || "·"} ${short(id)}`;
     return short(id);
   };
-  const erc = checkElectrical(doc);
-  const val = validateDoc(doc);
+  const checks = splitAccepted(runChecks(doc, { parts }), accepted);
   const rows = [
-    ...erc.map((f) => ({ level: f.level, text: `[${f.category}] ${f.message}${f.suggestion ? ` → ${f.suggestion}` : ""}`, ids: f.ids })),
-    ...val.map((i) => ({ level: i.level, text: `[drawing] ${i.message}`, ids: i.ids })),
+    ...checks.open.map((f) => ({ level: f.level, text: `[${f.category}] ${f.message}${f.suggestion ? ` → ${f.suggestion}` : ""}`, ids: f.ids, code: findingCode(f.key) })),
     // drawn at a size that puts the pins off the grid: wires to them cannot be straight
     ...sheets(doc).flatMap((p) =>
       offGridComponents(doc, p).map((x) => {
         const e = p.elements.find((q) => q.id === x.id)!;
         const ok = gridFriendlyScales(doc, e);
-        return { level: "info" as const, text: `[layout] drawn at ${Math.round(x.scale * 100)} %, its pins are off the grid — wires to it bend${ok.length ? `; on the grid at ${ok.slice(0, 5).join(", ")} %` : ""} (straighten_wires fixes size and alignment)`, ids: [x.id] };
+        return { level: "info" as const, text: `[layout] drawn at ${Math.round(x.scale * 100)} %, its pins are off the grid — wires to it bend${ok.length ? `; on the grid at ${ok.slice(0, 5).join(", ")} %` : ""} (straighten_wires fixes size and alignment)`, ids: [x.id], code: "" };
       }),
     ),
   ];
@@ -436,8 +446,11 @@ export function checksText(doc: Doc): { text: string; errors: number; warnings: 
   const warnings = rows.filter((r) => r.level === "warning").length;
   const text = [
     `${errors} error${errors === 1 ? "" : "s"}, ${warnings} warning${warnings === 1 ? "" : "s"}, ${rows.length - errors - warnings} note${rows.length - errors - warnings === 1 ? "" : "s"}`,
-    ...rows.slice(0, 400).map((r) => `${r.level.toUpperCase()} ${r.text}${r.ids.length ? ` — ${r.ids.slice(0, 6).map(name).join(", ")}${r.ids.length > 6 ? " …" : ""}` : ""}`),
+    ...rows.slice(0, 400).map((r) => `${r.level.toUpperCase()} ${r.text}${r.ids.length ? ` — ${r.ids.slice(0, 6).map(name).join(", ")}${r.ids.length > 6 ? " …" : ""}` : ""}${r.code ? ` (${r.code})` : ""}`),
     ...(rows.length > 400 ? [`… ${rows.length - 400} more`] : []),
+    ...(checks.accepted.length
+      ? ["", `Accepted as intended (${checks.accepted.length}, not counted above):`, ...checks.accepted.slice(0, 200).map((f) => { const x = accepted.find((q) => q.key === f.key)!; return `${f.message} — ${x.reason} (${x.by}, ${x.at.slice(0, 10)}${x.version ? `, v${x.version}` : ""}; ${findingCode(f.key)})`; })]
+      : []),
   ].join("\n");
   return { text, errors, warnings };
 }

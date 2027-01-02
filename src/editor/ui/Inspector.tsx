@@ -11,6 +11,9 @@ import { Badge, Switch, Tip } from "@/components/ui/misc";
 import { getPage, emptySel, scaleElements } from "@/core/ops";
 import type { Doc, ElemInst, Page, PlacedText, Shape, ShapeLabel, TextRole, TextStyle, TitleBlockTemplate, Wire, WireEnd } from "@/core/model";
 import { TEXT_ROLES, COMPONENT_INFO, type ComponentInfoFlags, type ComponentInfoKey, type InfoLayout, type InfoPlacement } from "@/core/model";
+import { LOAD_FIELD, parseLoad } from "@/core/loads";
+import { useParts } from "../data";
+import { PartPicker, PartStatus } from "./PartRow";
 import { ConductorSection } from "./Conductor";
 import { PartDocuments } from "@/components/volt/PartDocuments";
 import { StylePicker } from "./StylePicker";
@@ -69,7 +72,7 @@ export function Row({ label, children, hint }: { label: React.ReactNode; childre
 }
 
 /** Input that commits on blur/enter (one undo step per edit). */
-export function Commit({ value, onCommit, type = "text", disabled, placeholder, className, ...rest }: { value: string | number; onCommit: (v: string) => void; type?: string; disabled?: boolean; placeholder?: string; className?: string; step?: number; min?: number; max?: number; list?: string; "aria-label"?: string }) {
+export function Commit({ value, onCommit, type = "text", disabled, placeholder, className, ...rest }: { value: string | number; /** false: not accepted, the field goes back to what it was */ onCommit: (v: string) => unknown; type?: string; disabled?: boolean; placeholder?: string; className?: string; step?: number; min?: number; max?: number; list?: string; "aria-label"?: string }) {
   const [v, setV] = useState(String(value ?? ""));
   useEffect(() => setV(String(value ?? "")), [value]);
   return (
@@ -80,7 +83,9 @@ export function Commit({ value, onCommit, type = "text", disabled, placeholder, 
       placeholder={placeholder}
       className={className}
       onChange={(e) => setV(e.target.value)}
-      onBlur={() => v !== String(value ?? "") && onCommit(v)}
+      onBlur={() => {
+        if (v !== String(value ?? "") && onCommit(v) === false) setV(String(value ?? ""));
+      }}
       onKeyDown={(e) => {
         if (e.key === "Enter") (e.target as HTMLInputElement).blur();
         if (e.key === "Escape") {
@@ -697,6 +702,8 @@ function ElementInspector({ e, page, doc, editable }: { e: ElemInst; page: Page;
 }
 
 function ComponentInfoSection({ e, doc, editable, upd }: { e: ElemInst; doc: Doc; editable: boolean; upd: (l: string, f: (x: ElemInst) => void) => void }) {
+  const ui = useEditorUI();
+  const { parts } = useParts();
   const def = doc.defs[e.defId];
   const styles = docStyles(doc);
   const defaults = styles.graphics.componentInfo ?? {};
@@ -781,6 +788,32 @@ function ComponentInfoSection({ e, doc, editable, upd }: { e: ElemInst; doc: Doc
       </Row>
       <Row label="Supplier">
         <Commit value={e.info.supplier ?? ""} placeholder={def?.info.supplier ?? ""} disabled={!editable || !inBom} aria-label="Supplier" onCommit={(v) => upd("Edit supplier", (x) => (v.trim() ? (x.info.supplier = v.trim()) : delete x.info.supplier))} />
+      </Row>
+      {parts.length > 0 && (
+        <Row label="Parts list">
+          <div className="flex flex-col items-start gap-1">
+            <PartStatus text={e.info.manufacturer_reference ?? def?.info.manufacturer_reference ?? ""} manufacturer={e.info.manufacturer ?? def?.info.manufacturer ?? ""} />
+            {editable && <PartPicker ids={[e.id]} />}
+          </div>
+        </Row>
+      )}
+      <Row label="Draws" hint="Current from its supply, for the load check">
+        <Commit
+          value={e.info[LOAD_FIELD] ?? ""}
+          placeholder={def?.info[LOAD_FIELD] || "e.g. 3.5 A"}
+          disabled={!editable}
+          aria-label="Current it draws"
+          onCommit={(v) => {
+            if (v.trim() && parseLoad(v, 24) === null) {
+              ui.toast(`“${v}” is not a current — write 3.5 A, 500 mA or 84 W`, { tone: "error" });
+              return false;
+            }
+            upd("Load current", (x) => (v.trim() ? (x.info[LOAD_FIELD] = v.trim()) : delete x.info[LOAD_FIELD]));
+          }}
+        />
+      </Row>
+      <Row label="Wire ends" hint="Crimp contact, ferrule or lug its wires get, for the harness pack">
+        <Commit value={e.info.termination ?? ""} placeholder={def?.info.termination || "Automatic"} disabled={!editable} aria-label="Wire ends" onCommit={(v) => upd("Wire ends", (x) => (v.trim() ? (x.info.termination = v.trim()) : delete x.info.termination))} />
       </Row>
       <Row label="Placement">
         <div className="flex items-center gap-1">
@@ -1373,6 +1406,7 @@ function MultiInspector() {
   const selWires = useMemo(() => page.wires.filter((w) => sel.wires.includes(w.id)), [page.wires, sel.wires]);
   const editable = useEditor((s) => !!s.version?.editable);
   const ui = useEditorUI();
+  const { parts } = useParts();
   const [loc, setLoc] = useState("");
   const arrangeN = arrangeCount(page, sel);
   const run = (id: string) => runCommand(id, ui);
@@ -1438,6 +1472,11 @@ function MultiInspector() {
               </Button>
             </div>
           </Row>
+          {parts.length > 0 && (
+            <Row label="Part">
+              <PartPicker ids={sel.elements} label="Choose from the parts list…" />
+            </Row>
+          )}
         </Section>
       )}
     </div>

@@ -11,6 +11,7 @@ import { api } from "@/lib/fetcher";
 import { relTime } from "@/lib/utils";
 import { ASSIGNABLE_ROLES as ROLES, ROLE_DESCRIPTION, ROLE_LABEL, type Role } from "@/lib/roles";
 import type { WorkspaceSettings } from "@/lib/settings";
+import { RELEASE_CHECKS, type CheckMode } from "@/core/release-checks";
 import type { Styles, TitleBlockLogo } from "@/core/model";
 import { logoDataUrl } from "@/core/logos";
 import { toast } from "sonner";
@@ -327,6 +328,17 @@ function GeneralTab({ data }: { data: AdminData }) {
         <Row label="Show who is working now" hint="“Live now” avatars on project lists and project pages.">
           <Switch checked={s.collaboration.live && s.collaboration.presence} disabled={!s.collaboration.live} onCheckedChange={(c) => up("collaboration", { presence: c })} aria-label="Show who is working now" />
         </Row>
+      </Section>
+      <Section title="Release checklist" description="Checked when a version is submitted for review. A warning is shown to the designer and the approvers; a required point stops the submission until it is complete.">
+        {RELEASE_CHECKS.map((c) => (
+          <Row key={c.id} label={c.label} hint={c.hint}>
+            <NativeSelect value={s.releaseChecks[c.id]} onChange={(e) => up("releaseChecks", { [c.id]: e.target.value as CheckMode })} className="w-32" aria-label={c.label}>
+              <option value="off">Off</option>
+              <option value="warn">Warning</option>
+              <option value="block">Required</option>
+            </NativeSelect>
+          </Row>
+        ))}
       </Section>
       <Section
         title="AI reviewer"

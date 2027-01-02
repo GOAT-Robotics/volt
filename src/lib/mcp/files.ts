@@ -7,6 +7,7 @@
 import "server-only";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { zipSync, strToU8 } from "fflate";
+import { PDFDocument } from "pdf-lib";
 import { db } from "../db";
 import { ctxForUser, HttpError, type Ctx } from "../session";
 import { loadVersion, parseDoc } from "../versioning";
@@ -16,6 +17,10 @@ import { pageToDxf } from "@/core/render/dxf";
 import { approxMeasure, pageToSvg } from "@/core/render/svg";
 import { exportQet } from "@/core/qet";
 import { buildBom, bomToCsv, bomToXlsx } from "@/core/bom";
+import { buildHarness, harnessXlsx } from "@/core/harness";
+import { appendHarnessPages } from "@/core/render/harness-pdf";
+import { embedSans } from "@/core/render/pdf-fonts";
+import { partsFor } from "../parts";
 import { svgToPng } from "../og/raster";
 import { exportVolt } from "../voltfile/export";
 import { VOLT_MIME } from "../voltfile/format";
@@ -23,7 +28,7 @@ import type { Doc, Page } from "@/core/model";
 import { reportCsv, reportTable } from "./project";
 import { findPage, sheets } from "./doc";
 
-export const FILE_FORMATS = ["pdf", "dxf", "svg", "png", "qet", "volt", "bom_xlsx", "bom_csv", "wire_list_csv", "terminal_plan_csv", "cable_list_csv"] as const;
+export const FILE_FORMATS = ["pdf", "dxf", "svg", "png", "qet", "volt", "bom_xlsx", "bom_csv", "wire_list_csv", "terminal_plan_csv", "cable_list_csv", "harness_xlsx", "harness_pdf"] as const;
 export type FileFormat = (typeof FILE_FORMATS)[number];
 const LINK_MINUTES = 60;
 
@@ -83,9 +88,11 @@ const MIME: Record<FileFormat, string> = {
   wire_list_csv: "text/csv; charset=utf-8",
   terminal_plan_csv: "text/csv; charset=utf-8",
   cable_list_csv: "text/csv; charset=utf-8",
+  harness_xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  harness_pdf: "application/pdf",
 };
-const EXT: Record<FileFormat, string> = { pdf: "pdf", dxf: "dxf", svg: "svg", png: "png", qet: "qet", volt: "volt", bom_xlsx: "xlsx", bom_csv: "csv", wire_list_csv: "csv", terminal_plan_csv: "csv", cable_list_csv: "csv" };
-const SUFFIX: Partial<Record<FileFormat, string>> = { bom_xlsx: "_BOM", bom_csv: "_BOM", wire_list_csv: "_wires", terminal_plan_csv: "_terminals", cable_list_csv: "_cables" };
+const EXT: Record<FileFormat, string> = { pdf: "pdf", dxf: "dxf", svg: "svg", png: "png", qet: "qet", volt: "volt", bom_xlsx: "xlsx", bom_csv: "csv", wire_list_csv: "csv", terminal_plan_csv: "csv", cable_list_csv: "csv", harness_xlsx: "xlsx", harness_pdf: "pdf" };
+const SUFFIX: Partial<Record<FileFormat, string>> = { bom_xlsx: "_BOM", bom_csv: "_BOM", wire_list_csv: "_wires", terminal_plan_csv: "_terminals", cable_list_csv: "_cables", harness_xlsx: "_harness", harness_pdf: "_harness" };
 
 /** drawing pages for a page list (default: every sheet) */
 function pagesOf(doc: Doc, refs?: string[]): Page[] {
@@ -136,15 +143,26 @@ export async function makeFile(ctx: Ctx, versionId: string, format: FileFormat, 
       return out(v.bytes, v.filename);
     }
     case "bom_xlsx":
-      return out(bomToXlsx(buildBom(doc, { pages: o.pages ? pagesOf(doc, o.pages) : undefined }), { title: `${a.project.name} — bill of materials`, subtitle: `v${a.version.label}` }), name("xlsx"));
+      return out(bomToXlsx(buildBom(doc, { pages: o.pages ? pagesOf(doc, o.pages) : undefined, parts: await partsFor(ctx, a.project.workspaceId) }), { title: `${a.project.name} — bill of materials`, subtitle: `v${a.version.label}` }), name("xlsx"));
     case "bom_csv":
-      return out(strToU8(bomToCsv(buildBom(doc, { pages: o.pages ? pagesOf(doc, o.pages) : undefined }))), name("csv"));
+      return out(strToU8(bomToCsv(buildBom(doc, { pages: o.pages ? pagesOf(doc, o.pages) : undefined, parts: await partsFor(ctx, a.project.workspaceId) }))), name("csv"));
     case "wire_list_csv":
       return out(strToU8(reportCsv(reportTable(doc, "wire_list", { pages: o.pages }))), name("csv"));
     case "terminal_plan_csv":
       return out(strToU8(reportCsv(reportTable(doc, "terminal_plan"))), name("csv"));
     case "cable_list_csv":
       return out(strToU8(reportCsv(reportTable(doc, "cable_list"))), name("csv"));
+    case "harness_xlsx":
+    case "harness_pdf": {
+      const h = buildHarness(doc, { parts: await partsFor(ctx, a.project.workspaceId) });
+      const meta = { title: a.project.name, subtitle: `v${a.version.label}` };
+      if (format === "harness_xlsx") return out(harnessXlsx(h, meta), name("xlsx"));
+      const pdf = await PDFDocument.create();
+      pdf.setTitle(`Harness build pack — ${a.project.name} v${a.version.label}`);
+      pdf.setCreator("Volt");
+      appendHarnessPages(pdf, await embedSans(pdf), h, meta);
+      return out(await pdf.save(), name("pdf"));
+    }
   }
 }
 

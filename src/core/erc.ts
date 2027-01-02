@@ -15,9 +15,10 @@ import { prefixFor } from "./numbering";
 import { matedPinPairs, isConnector } from "./mating";
 import { colorOf, sectionMm2, wireInfo, wiringOf } from "./wiring";
 import { circuitKey, wireNumberingOf } from "./wirenumber";
+import { joinsDifferentGroups } from "./contacts";
 
 export type ErcLevel = "error" | "warning" | "info";
-export type ErcCategory = "connection" | "naming" | "short" | "wiring" | "safety" | "section";
+export type ErcCategory = "connection" | "naming" | "short" | "wiring" | "safety" | "section" | "load";
 export type ErcFinding = {
   level: ErcLevel;
   code: string;
@@ -27,6 +28,11 @@ export type ErcFinding = {
   pageId?: string;
   /** element / wire ids the finding is about (first one is the anchor) */
   ids: string[];
+  /**
+   * What exactly was found, without names that change when the drawing is renumbered (terminals, sizes,
+   * potentials). Part of the finding's identity: an accepted finding whose fact changes is open again.
+   */
+  fact?: string;
   anchor?: { type: "element" | "wire"; id: string; x: number; y: number };
 };
 
@@ -276,6 +282,7 @@ export function ratedCurrent(e: ElemInst): number | null {
 
 const PROTECTIVE = /fuse|breaker|mcb|mpcb|rcbo|disjoncteur|fusible|sicherung|leitungsschutz|leistungsschalter|schutzschalter|motor ?protect|overcurrent|circuit[- ]protect/;
 const isProtective = (d: ElementDef) => PROTECTIVE.test(textOf(d));
+const SWITCHGEAR = /relay|contactor|relais|contacteur|sch[üu]tz|rel[ée]|contact|switch|button|poussoir|schalter|taster|e-?stop|emergency/;
 const MOTOR = /\bmotor\b|moteur|\bm3~|\bmotor[- ]?3/;
 const isMotor = (d: ElementDef, e: ElemInst) => MOTOR.test(textOf(d)) || /^-?M\d/i.test(e.info.label ?? "");
 const EQUIPMENT_NEEDS_PE = /motor|moteur|drive|inverter|vfd|frequen|servo|power supply|alimentation|netzteil|transformer|transfo|heater|pump|fan|cabinet|enclosure/;
@@ -328,7 +335,7 @@ export function checkElectrical(doc: Doc): ErcFinding[] {
       if (lab && fn && conflict(lab, fn)) {
         inconsistent.add(wid);
         onWire(
-          { level: "error", code: "erc.markingMismatch", category: "wiring", message: `${wireName(wid)} is labelled "${lab.text}" but its circuit function is ${fn.text}`, suggestion: "Correct the wire number or the circuit function so the marking and the colour match the real potential.", ids: [wid] },
+          { level: "error", code: "erc.markingMismatch", category: "wiring", message: `${wireName(wid)} is labelled "${lab.text}" but its circuit function is ${fn.text}`, suggestion: "Correct the wire number or the circuit function so the marking and the colour match the real potential.", fact: `${lab.kind}|${fn.kind}`, ids: [wid] },
           wid,
         );
       }
@@ -352,6 +359,7 @@ export function checkElectrical(doc: Doc): ErcFinding[] {
             message: `Short circuit: ${why}. One conductor carries ${wireName(a.wire)} and ${wireName(b.wire)}${n.pins.length ? ` (connects ${n.pins.slice(0, 4).map((p) => pinName(p.el, p.pin)).join(", ")}${n.pins.length > 4 ? "…" : ""})` : ""}.`,
             suggestion: pe ? "Separate the protective conductor from live conductors; PE must never carry operating current." : "Find where the two potentials meet (a wire drawn to the wrong terminal, a shared junction or a mislabelled rail) and separate them.",
             ids: [a.wire, ...(b.wire !== a.wire ? [b.wire] : [])],
+            fact: key,
           },
           a.wire,
         );
@@ -375,6 +383,8 @@ export function checkElectrical(doc: Doc): ErcFinding[] {
       if (pdefs.some((p) => !(p.number || p.name).trim())) continue;
       const keys = new Set(pdefs.map((p) => (p.number || p.name).trim().toLowerCase()));
       if (keys.size < 2) continue;
+      // terminals of different contacts / coil on one conductor: self-hold (A1-13), a common rail (A2-11), parallel poles (1-3)
+      if ((isProtective(def) || SWITCHGEAR.test(textOf(def))) && joinsDifferentGroups(def, pins)) continue;
       const crit = isProtective(def) || /coil|bobine|spule|supply|alimentation|motor|moteur/.test(textOf(def));
       onEl(
         {
@@ -384,6 +394,7 @@ export function checkElectrical(doc: Doc): ErcFinding[] {
           message: `${elName(id)}: terminals ${pdefs.map((p) => p.number || p.name).join(" and ")} are wired to the same conductor — the ${isProtective(def) ? "protective device is bypassed" : "component is short-circuited / bypassed"}`,
           suggestion: "Check the wiring at this component: each terminal should go to its own circuit.",
           ids: [id],
+          fact: [...keys].sort().join("="),
         },
         id,
       );
@@ -401,7 +412,7 @@ export function checkElectrical(doc: Doc): ErcFinding[] {
         if (want.kind === "PE" && !isTerminal(def) && !isConnector(def) && !e.noConnect?.includes(p.id)) {
           const crit = EQUIPMENT_NEEDS_PE.test(textOf(def)) || isMotor(def, e);
           onEl(
-            { level: crit ? "error" : "warning", code: "erc.peOpen", category: "safety", message: `${elName(id)}: protective earth terminal ${p.number || p.name} is not connected`, suggestion: "Connect the PE terminal to the protective bonding circuit (IEC 60204-1 8.2 / IEC 60364-5-54).", ids: [id] },
+            { level: crit ? "error" : "warning", code: "erc.peOpen", category: "safety", message: `${elName(id)}: protective earth terminal ${p.number || p.name} is not connected`, suggestion: "Connect the PE terminal to the protective bonding circuit (IEC 60204-1 8.2 / IEC 60364-5-54).", fact: p.id, ids: [id] },
             id,
           );
         }
@@ -419,6 +430,7 @@ export function checkElectrical(doc: Doc): ErcFinding[] {
           message: reverse
             ? `${elName(id)}: terminal ${p.name || p.number} is wired to ${hard.text} — reversed polarity`
             : `${elName(id)}: terminal ${p.name || p.number} (${want.text}) is wired to ${hard.text}`,
+          fact: `${p.id}|${want.kind}|${hard.kind}`,
           suggestion: reverse ? "Swap the + and 0 V conductors at this device." : peInvolved ? "Protective earth terminals connect only to PE." : "Check the conductor landed on this terminal; the terminal marking and the wire potential disagree.",
           ids: [id, hard.wire],
         },
@@ -451,7 +463,7 @@ export function checkElectrical(doc: Doc): ErcFinding[] {
         category: "wiring",
         message: `Symbol "${def.name}": ${bad.map((p) => `pin ${p.name || p.number} is typed ${p.cls} but its name says ${inferPinClass(p.name) ?? inferPinClass(p.number)}`).join("; ")} — the polarity and short checks follow the type`,
         suggestion: "Correct the pin type (set_symbol_pins, or the element editor), then check again.",
-        ids: [id],
+        fact: bad.map((p) => `${p.id}:${p.cls}`).join(), ids: [id],
       },
       id,
     );
@@ -469,7 +481,7 @@ export function checkElectrical(doc: Doc): ErcFinding[] {
     // pins flagged "no connect" are open on purpose — unless a wire landed on one after all
     const ncWired = wired.filter((p) => e.noConnect?.includes(p.id));
     if (ncWired.length)
-      onEl({ level: "warning", code: "erc.noConnectWired", category: "connection", message: `${elName(id)}: pin${ncWired.length === 1 ? "" : "s"} ${ncWired.map((p) => p.number || p.name || p.id).join(", ")} ${ncWired.length === 1 ? "is" : "are"} marked "no connect" but connected`, suggestion: "Remove the wire, or clear the no-connect flag if the pin is meant to be used.", ids: [id] }, id);
+      onEl({ level: "warning", code: "erc.noConnectWired", category: "connection", message: `${elName(id)}: pin${ncWired.length === 1 ? "" : "s"} ${ncWired.map((p) => p.number || p.name || p.id).join(", ")} ${ncWired.length === 1 ? "is" : "are"} marked "no connect" but connected`, suggestion: "Remove the wire, or clear the no-connect flag if the pin is meant to be used.", fact: ncWired.map((p) => p.id).sort().join(), ids: [id] }, id);
     if (!wired.length && !isTerminal(def) && !e.mate && !def.pins.every((p) => e.noConnect?.includes(p.id)))
       onEl({ level: "info", code: "erc.unwired", category: "connection", message: `${elName(id)} on "${page.title}" has no connections`, suggestion: "Wire it, or remove it if it is not part of the circuit.", ids: [id] }, id);
     if (def.linkType === "slave" && !e.links?.some((l) => idx.has(l)))
@@ -504,7 +516,7 @@ export function checkElectrical(doc: Doc): ErcFinding[] {
     const tolerated = !have || !W || have.includes(W) || W.includes(have) || (isProtective(def) && /^[QF]/.test(have));
     if (m && want && /^[A-Za-z]+$/.test(want) && !tolerated)
       onEl(
-        { level: "warning", code: "erc.prefix", category: "naming", message: `${label}: the reference letter "${m[1]}" does not match the component class (${def.name} → "${want}")`, suggestion: `Rename it ${want}${local.slice(m[1].length)} (IEC 81346-2 letter codes), or fix the numbering rule if this class is intended.`, ids: [id] },
+        { level: "warning", code: "erc.prefix", category: "naming", message: `${label}: the reference letter "${m[1]}" does not match the component class (${def.name} → "${want}")`, suggestion: `Rename it ${want}${local.slice(m[1].length)} (IEC 81346-2 letter codes), or fix the numbering rule if this class is intended.`, fact: `${have}>${W}`, ids: [id] },
         id,
       );
     if (/\s/.test(label) || (m && m[1] !== m[1].toUpperCase()))
@@ -518,7 +530,7 @@ export function checkElectrical(doc: Doc): ErcFinding[] {
     const numbers = [...new Map(n.labels.filter((l) => !potentialOfLabel(l)).map((l) => [circuit(l).toLowerCase(), l])).values()];
     if (numbers.length > 1)
       onWire(
-        { level: "warning", code: "erc.multiNumber", category: "naming", message: `One conductor carries several wire numbers: ${numbers.join(", ")}`, suggestion: "A conductor (everything joined without a device in between) should have one wire number. Renumber the segments, or check for an unintended connection.", ids: n.wires.map((w) => w.id).slice(0, 20) },
+        { level: "warning", code: "erc.multiNumber", category: "naming", message: `One conductor carries several wire numbers: ${numbers.join(", ")}`, suggestion: "A conductor (everything joined without a device in between) should have one wire number. Renumber the segments, or check for an unintended connection.", fact: numbers.map((l) => l.toLowerCase()).sort().join(), ids: n.wires.map((w) => w.id).slice(0, 20) },
         n.wires[0].id,
       );
     for (const l of numbers) labelNets.set(circuit(l).toLowerCase(), [...(labelNets.get(circuit(l).toLowerCase()) ?? []), n]);
@@ -540,9 +552,9 @@ export function checkElectrical(doc: Doc): ErcFinding[] {
     if (!code || info.colorSource === "standard") continue;
     const kind = potentialOfWire(w)?.kind ?? potentialOfLabel(w.label)?.kind;
     if (std === "iec" && kind === "N" && !["BU", "LBU"].includes(code))
-      onWire({ level: "warning", code: "erc.nColor", category: "wiring", message: `Neutral conductor${w.label ? ` ${w.label}` : ""} is ${code}; IEC 60445 / 60204-1 require light blue`, suggestion: "Use a light-blue (LBU) conductor for N.", ids: [wid] }, wid);
+      onWire({ level: "warning", code: "erc.nColor", category: "wiring", message: `Neutral conductor${w.label ? ` ${w.label}` : ""} is ${code}; IEC 60445 / 60204-1 require light blue`, suggestion: "Use a light-blue (LBU) conductor for N.", fact: code, ids: [wid] }, wid);
     if (std === "iec" && kind && AC_KINDS.includes(kind) && ["BU", "LBU", "GNYE"].includes(code))
-      onWire({ level: "error", code: "erc.phaseColor", category: "safety", message: `Phase conductor${w.label ? ` ${w.label}` : ""} is ${code} — blue is reserved for neutral${code === "GNYE" ? " and green-yellow for PE" : ""}`, suggestion: "Use BN / BK / GY (or BK for all phases per IEC 60204-1) for phase conductors.", ids: [wid] }, wid);
+      onWire({ level: "error", code: "erc.phaseColor", category: "safety", message: `Phase conductor${w.label ? ` ${w.label}` : ""} is ${code} — blue is reserved for neutral${code === "GNYE" ? " and green-yellow for PE" : ""}`, suggestion: "Use BN / BK / GY (or BK for all phases per IEC 60204-1) for phase conductors.", fact: `${kind}|${code}`, ids: [wid] }, wid);
   }
 
   /* ---------- cross-sections ---------- */
@@ -559,19 +571,19 @@ export function checkElectrical(doc: Doc): ErcFinding[] {
       continue;
     }
     if (isPowerWire(w) && s < 0.75)
-      onWire({ level: "warning", code: "erc.sectionMinPower", category: "section", message: `Power conductor${w.label ? ` ${w.label}` : ""} is ${fmtS(s)} — below the 0.75 mm² minimum for power circuits (IEC 60204-1 Table 5)`, suggestion: "Use at least 0.75 mm² (1.5 mm² is typical for power wiring).", ids: [wid] }, wid);
+      onWire({ level: "warning", code: "erc.sectionMinPower", category: "section", message: `Power conductor${w.label ? ` ${w.label}` : ""} is ${fmtS(s)} — below the 0.75 mm² minimum for power circuits (IEC 60204-1 Table 5)`, suggestion: "Use at least 0.75 mm² (1.5 mm² is typical for power wiring).", fact: fmtS(s), ids: [wid] }, wid);
     if (isControlWire(w) && s < 0.2)
-      onWire({ level: "warning", code: "erc.sectionMinControl", category: "section", message: `Control conductor${w.label ? ` ${w.label}` : ""} is ${fmtS(s)} — below the 0.2 mm² minimum (IEC 60204-1 Table 5)`, suggestion: "Use at least 0.2 mm² inside enclosures (0.5–0.75 mm² is common).", ids: [wid] }, wid);
+      onWire({ level: "warning", code: "erc.sectionMinControl", category: "section", message: `Control conductor${w.label ? ` ${w.label}` : ""} is ${fmtS(s)} — below the 0.2 mm² minimum (IEC 60204-1 Table 5)`, suggestion: "Use at least 0.2 mm² inside enclosures (0.5–0.75 mm² is common).", fact: fmtS(s), ids: [wid] }, wid);
   }
   if (missingPower && anySection && firstMissing)
-    onWire({ level: "info", code: "erc.sectionMissing", category: "section", message: `${missingPower} power conductor${missingPower === 1 ? " has" : "s have"} no cross-section`, suggestion: "Specify the cross-section of every power conductor so sizing can be checked and the wiring list is complete.", ids: [firstMissing] }, firstMissing);
+    onWire({ level: "info", code: "erc.sectionMissing", category: "section", message: `${missingPower} power conductor${missingPower === 1 ? " has" : "s have"} no cross-section`, suggestion: "Specify the cross-section of every power conductor so sizing can be checked and the wiring list is complete.", fact: String(missingPower), ids: [firstMissing] }, firstMissing);
   for (const n of nets) {
     if (n.sections.length < 2) continue;
     const min = n.sections.reduce((a, b) => (b.mm2 < a.mm2 ? b : a));
     const max = n.sections.reduce((a, b) => (b.mm2 > a.mm2 ? b : a));
     if (max.mm2 > min.mm2 + 1e-6)
       onWire(
-        { level: "warning", code: "erc.sectionStep", category: "section", message: `The conductor changes from ${fmtS(max.mm2)} to ${fmtS(min.mm2)} with no protective device in between`, suggestion: `A reduced cross-section needs its own overcurrent protection (IEC 60364-4-43 433.2), or size all segments ${fmtS(max.mm2)}.`, ids: [min.wire, max.wire] },
+        { level: "warning", code: "erc.sectionStep", category: "section", message: `The conductor changes from ${fmtS(max.mm2)} to ${fmtS(min.mm2)} with no protective device in between`, suggestion: `A reduced cross-section needs its own overcurrent protection (IEC 60364-4-43 433.2), or size all segments ${fmtS(max.mm2)}.`, fact: `${fmtS(max.mm2)}>${fmtS(min.mm2)}`, ids: [min.wire, max.wire] },
         min.wire,
       );
   }
@@ -599,7 +611,7 @@ export function checkElectrical(doc: Doc): ErcFinding[] {
         category: "section",
         message: `${elName(id)} (${In} A) protects ${fmtS(s.mm2)} conductors that carry only about ${ampacity(s.mm2)} A (IEC 60204-1 Table 6, PVC Cu, method B2)`,
         suggestion: `Increase the conductors to ${need ? fmtS(need) : "a larger section"} or reduce the device to ≤ ${ampacity(s.mm2)} A. Check derating for grouping and ambient temperature.`,
-        ids: [id, ...worst.keys()],
+        fact: `${In}A>${fmtS(s.mm2)}`, ids: [id, ...worst.keys()],
       },
       id,
     );
@@ -645,6 +657,7 @@ export function checkElectrical(doc: Doc): ErcFinding[] {
                 ? "Signal and data pins connect to signal pins only; supply them through the device's own supply pins."
                 : "Pins of different classes must not share a conductor: connect L to L, N to N, PE to PE, + to +, 0 V to 0 V. Check the wire landed on the right terminal, or the pin class in the element editor.",
           ids: [a.ref.el, b.ref.el, ...(anchorWire ? [anchorWire] : [])],
+          fact: `${a.ref.pin}|${b.ref.pin}|${key}`,
         };
         if (anchorWire) onWire({ ...f, ids: [anchorWire, a.ref.el, b.ref.el] }, anchorWire);
         else onEl(f, a.ref.el);
@@ -666,7 +679,7 @@ export function checkElectrical(doc: Doc): ErcFinding[] {
     }
     if (pe && phase && pe.mm2 + 1e-6 < requiredPe(phase))
       onEl(
-        { level: "warning", code: "erc.peSection", category: "section", message: `${elName(id)}: PE conductor ${fmtS(pe.mm2)} is smaller than required for ${fmtS(phase)} phase conductors (${fmtS(requiredPe(phase))})`, suggestion: "Size the protective conductor per IEC 60364-5-54 Table 54.2 / IEC 60204-1 Table 1.", ids: [id, pe.wire] },
+        { level: "warning", code: "erc.peSection", category: "section", message: `${elName(id)}: PE conductor ${fmtS(pe.mm2)} is smaller than required for ${fmtS(phase)} phase conductors (${fmtS(requiredPe(phase))})`, suggestion: "Size the protective conductor per IEC 60364-5-54 Table 54.2 / IEC 60204-1 Table 1.", fact: `${fmtS(pe.mm2)}<${fmtS(requiredPe(phase))}`, ids: [id, pe.wire] },
         id,
       );
   }
@@ -678,7 +691,7 @@ export function checkElectrical(doc: Doc): ErcFinding[] {
     const no = used.filter((n) => /^\d*[34]$/.test(n ?? ""));
     if (no.length >= 2 && !used.some((n) => /^\d*[12]$/.test(n ?? "")))
       onEl(
-        { level: "error", code: "erc.estopNO", category: "safety", message: `Emergency stop ${elName(id)} is wired on normally-open terminals ${no.join("-")}`, suggestion: "Use the direct-opening normally-closed contact (x1-x2) so a broken wire stops the machine (ISO 13850, IEC 60947-5-5).", ids: [id] },
+        { level: "error", code: "erc.estopNO", category: "safety", message: `Emergency stop ${elName(id)} is wired on normally-open terminals ${no.join("-")}`, suggestion: "Use the direct-opening normally-closed contact (x1-x2) so a broken wire stops the machine (ISO 13850, IEC 60947-5-5).", fact: no.join("-"), ids: [id] },
         id,
       );
   }

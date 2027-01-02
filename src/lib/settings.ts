@@ -1,4 +1,5 @@
 import type { TitleBlockLogo } from "@/core/model";
+import { DEFAULT_RELEASE_CHECKS, parseReleaseChecks, type ReleaseChecks } from "@/core/release-checks";
 
 /** every release needs at least this many approvals, from different people (an approval is that person's signature) */
 export const MIN_APPROVALS = 2;
@@ -79,6 +80,8 @@ export type WorkspaceSettings = {
    * comment (lower ones are only summarised). instructions: house rules added to the AI prompt.
    */
   aiReview: { enabled: boolean; onSubmit: boolean; useModel: boolean; minLevel: "error" | "warning" | "info"; instructions: string };
+  /** what a version should have before it is submitted: off, a warning, or it cannot be submitted (core/release-checks) */
+  releaseChecks: ReleaseChecks;
   /**
    * MCP server (/api/mcp): AI assistants (Claude and other MCP clients) connect with a personal
    * access token and work as that person. enabled: tokens work at all; allowEdits: tokens may
@@ -121,6 +124,7 @@ export const DEFAULT_SETTINGS: WorkspaceSettings = {
   approvalRules: { steps: [], defaultReviewers: [] },
   branding: { name: "", address: "", url: "", logo: null },
   aiReview: { enabled: true, onSubmit: true, useModel: true, minLevel: "warning", instructions: "" },
+  releaseChecks: DEFAULT_RELEASE_CHECKS,
   mcp: { enabled: true, allowEdits: true, allowLibraryApproval: true },
 };
 
@@ -143,6 +147,7 @@ export function parseSettings(s: string | null | undefined): WorkspaceSettings {
     approvalRules: parseApprovalRules(v.approvalRules),
     branding: { ...DEFAULT_SETTINGS.branding, ...(v.branding ?? {}) },
     aiReview: { ...DEFAULT_SETTINGS.aiReview, ...(v.aiReview ?? {}) },
+    releaseChecks: parseReleaseChecks(v.releaseChecks),
     mcp: { ...DEFAULT_SETTINGS.mcp, ...(v.mcp ?? {}) },
   };
 }

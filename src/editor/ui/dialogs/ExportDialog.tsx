@@ -17,12 +17,13 @@ import { drawPage, pageGeometry } from "@/core/render/scene";
 import { PathBuilder } from "@/core/render/painter";
 import { exportQet } from "@/core/qet/project";
 import { api } from "@/lib/fetcher";
-import { buildBom, bomToCsv, bomToXlsx, bomCell, BOM_COLUMNS, attachDatasheets, type BomGrouping } from "@/core/bom";
+import { buildBom, bomToCsv, bomToXlsx, bomCell, bomColumns, bomCost, attachDatasheets, type BomGrouping } from "@/core/bom";
 import { appendBomPages, appendTerminalPlanPages } from "@/core/render/bom-pdf";
 import { collectStrips, terminalPlanRows } from "@/core/terminals";
 import type { Doc, Page } from "@/core/model";
 import type { Painter } from "@/core/render/painter";
 import { rasterizeSvg } from "../logoUpload";
+import { useParts } from "../../data";
 
 type Fmt = "pdf" | "svg" | "png" | "qet" | "dxf" | "bom" | "volt";
 const FORMATS: { id: Fmt; label: string; icon: React.ReactNode; desc: string }[] = [
@@ -72,7 +73,8 @@ export function ExportDialog({ onClose, arg }: { onClose: () => void; arg?: { fo
     }
     return sorted.filter((_, i) => set.has(i + 1));
   }, [range, custom, sorted, pageId]);
-  const bom = useMemo(() => (fmt === "bom" || (fmt === "pdf" && bomInPdf) ? buildBom(doc, { pages, grouping }) : null), [fmt, bomInPdf, doc, pages, grouping]);
+  const { parts, index } = useParts();
+  const bom = useMemo(() => (fmt === "bom" || (fmt === "pdf" && bomInPdf) ? buildBom(doc, { pages, grouping, parts: parts.length ? index : undefined }) : null), [fmt, bomInPdf, doc, pages, grouping, parts, index]);
   const bomMeta = () => ({
     title: `${v?.projectName ?? doc.meta.title}${v ? ` — v${v.label}` : ""}`,
     subtitle: [v ? `Version ${v.label} (${v.status.replace("_", " ").toLowerCase()})` : "", `${pages.length === sorted.length ? "All sheets" : `Sheets ${pages.map((p) => sorted.indexOf(p) + 1).join(", ")}`}`, new Date().toISOString().slice(0, 10)].filter(Boolean).join(" · "),
@@ -172,7 +174,7 @@ export function ExportDialog({ onClose, arg }: { onClose: () => void; arg?: { fo
         });
         downloadBlob(new Blob([bytes as BlobPart], { type: "application/pdf" }), `${base}.pdf`);
       } else if (fmt === "bom") {
-        const b = structuredClone(bom ?? buildBom(doc, { pages, grouping }));
+        const b = structuredClone(bom ?? buildBom(doc, { pages, grouping, parts: parts.length ? index : undefined }));
         // datasheet links (when documents exist) become a column of the CSV / Excel parts list
         if (v && bomFile !== "pdf") {
           const idx = await api<{ byElement: Record<string, string>; byLibrary: Record<string, string>; byPart: Record<string, string> }>(`/api/projects/${v.projectId}/documents`).catch(() => null);
@@ -353,7 +355,8 @@ export function ExportDialog({ onClose, arg }: { onClose: () => void; arg?: { fo
 }
 
 function BomPreview({ bom }: { bom: ReturnType<typeof buildBom> }) {
-  const cols = BOM_COLUMNS.filter((c) => c.key !== "supplier" && c.key !== "location" && c.key !== "unit");
+  const cols = bomColumns(bom).filter((c) => c.key !== "supplier" && c.key !== "location" && c.key !== "unit" && c.key !== "orderNumber" && c.key !== "price" && c.key !== "currency");
+  const cost = bomCost(bom);
   return (
     <div className="col-span-2 space-y-1.5">
       <p className="text-2xs text-muted">
@@ -361,6 +364,8 @@ function BomPreview({ bom }: { bom: ReturnType<typeof buildBom> }) {
         {bom.cables.length ? ` · ${bom.cables.length} cable${bom.cables.length === 1 ? "" : "s"}` : ""}
         {bom.excluded ? ` · ${bom.excluded} left out (Bill of materials off)` : ""}
         {bom.missingPart ? <span className="text-warning"> · {bom.missingPart} without part number</span> : null}
+        {bom.unlisted ? <span className="text-warning"> · {bom.unlisted} not in the parts list</span> : null}
+        {cost.totals.length ? ` · ${cost.totals.map((t) => `${t.amount.toLocaleString("en")} ${t.currency}`.trim()).join(" + ")}${cost.unpriced ? ` (${cost.unpriced} without a price)` : ""}` : ""}
       </p>
       <div className="max-h-64 overflow-auto rounded-md border border-border">
         <table className="w-full text-2xs">

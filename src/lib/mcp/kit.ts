@@ -31,7 +31,7 @@ export type Content =
 export type ToolResult = { content: Content[]; isError?: boolean };
 export type Access = "read" | "comment" | "edit";
 /** where a tool sits on the Connect page */
-export type Area = "Projects & reading" | "Review" | "Components" | "Wires & cables" | "Terminals" | "Pages & annotations" | "Project settings" | "Library & blocks" | "History & workflow" | "Reports & files";
+export type Area = "Projects & reading" | "Review" | "Components" | "Wires & cables" | "Terminals" | "Pages & annotations" | "Project settings" | "Library & blocks" | "Parts list" | "History & workflow" | "Reports & files";
 export type Tool = {
   name: string;
   title: string;
